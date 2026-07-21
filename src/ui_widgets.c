@@ -1,0 +1,607 @@
+#include "tuicon/ui.h"
+
+#include <stdio.h>
+#include <string.h>
+
+enum {
+    TUICON_COLOR_TEXT = 37, TUICON_COLOR_MUTED = 90, TUICON_COLOR_CYAN = 96,
+    TUICON_COLOR_GREEN = 92, TUICON_COLOR_YELLOW = 93, TUICON_COLOR_BLUE_BG = 44,
+    TUICON_COLOR_PANEL_BG = 40, TUICON_COLOR_STATUS_BG = 46
+};
+
+enum { TUICON_SETTING_OPTION_CAPACITY = 32 };
+
+enum {
+    TUICON_BOX_HORIZONTAL = 0x2500U, TUICON_BOX_VERTICAL = 0x2502U,
+    TUICON_BOX_TOP_LEFT = 0x250cU, TUICON_BOX_TOP_RIGHT = 0x2510U,
+    TUICON_BOX_BOTTOM_LEFT = 0x2514U, TUICON_BOX_BOTTOM_RIGHT = 0x2518U
+};
+
+static void tuicon_ui_text(TuiconRenderer *renderer, int x, int y, int limit, const char *text,
+                           uint8_t foreground, uint8_t background, uint8_t attributes) {
+    size_t index;
+    if (text == NULL || limit <= 0) return;
+    for (index = 0U; text[index] != '\0' && (int)index < limit; index++) {
+        uint8_t byte = (uint8_t)text[index];
+        uint32_t glyph = byte >= 0x20U && byte <= 0x7eU ? (uint32_t)byte : (uint32_t)'.';
+        tuicon_renderer_put(renderer, x + (int)index, y, glyph, foreground, background, attributes);
+    }
+}
+
+static void tuicon_ui_fill(TuiconRenderer *renderer, TuiconRect rectangle, uint8_t foreground,
+                           uint8_t background) {
+    int x, y;
+    for (y = rectangle.y; y < rectangle.y + rectangle.height; y++) {
+        for (x = rectangle.x; x < rectangle.x + rectangle.width; x++) {
+            tuicon_renderer_put(renderer, x, y, ' ', foreground, background, TUICON_ATTR_NONE);
+        }
+    }
+}
+
+static void tuicon_ui_box(TuiconRenderer *renderer, TuiconRect rectangle, const char *title,
+                          bool focused) {
+    int x, y;
+    uint8_t foreground = focused ? TUICON_COLOR_CYAN : TUICON_COLOR_MUTED;
+    uint8_t attributes = focused ? TUICON_ATTR_BOLD : TUICON_ATTR_NONE;
+    if (rectangle.width < 4 || rectangle.height < 3) return;
+    tuicon_ui_fill(renderer, rectangle, TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG);
+    for (x = rectangle.x + 1; x < rectangle.x + rectangle.width - 1; x++) {
+        tuicon_renderer_put(renderer, x, rectangle.y, TUICON_BOX_HORIZONTAL, foreground, TUICON_COLOR_PANEL_BG, attributes);
+        tuicon_renderer_put(renderer, x, rectangle.y + rectangle.height - 1, TUICON_BOX_HORIZONTAL, foreground,
+                            TUICON_COLOR_PANEL_BG, attributes);
+    }
+    for (y = rectangle.y + 1; y < rectangle.y + rectangle.height - 1; y++) {
+        tuicon_renderer_put(renderer, rectangle.x, y, TUICON_BOX_VERTICAL, foreground, TUICON_COLOR_PANEL_BG, attributes);
+        tuicon_renderer_put(renderer, rectangle.x + rectangle.width - 1, y, TUICON_BOX_VERTICAL, foreground,
+                            TUICON_COLOR_PANEL_BG, attributes);
+    }
+    tuicon_renderer_put(renderer, rectangle.x, rectangle.y, TUICON_BOX_TOP_LEFT, foreground, TUICON_COLOR_PANEL_BG, attributes);
+    tuicon_renderer_put(renderer, rectangle.x + rectangle.width - 1, rectangle.y, TUICON_BOX_TOP_RIGHT, foreground,
+                        TUICON_COLOR_PANEL_BG, attributes);
+    tuicon_renderer_put(renderer, rectangle.x, rectangle.y + rectangle.height - 1, TUICON_BOX_BOTTOM_LEFT, foreground,
+                        TUICON_COLOR_PANEL_BG, attributes);
+    tuicon_renderer_put(renderer, rectangle.x + rectangle.width - 1, rectangle.y + rectangle.height - 1,
+                        TUICON_BOX_BOTTOM_RIGHT, foreground, TUICON_COLOR_PANEL_BG, attributes);
+    tuicon_ui_text(renderer, rectangle.x + 2, rectangle.y, rectangle.width - 4, title, foreground,
+                   TUICON_COLOR_PANEL_BG, attributes);
+}
+
+static const char *tuicon_ui_parity_name(TuiconParity parity) {
+    return parity == TUICON_PARITY_EVEN ? "Even" : parity == TUICON_PARITY_ODD ? "Odd" : "None";
+}
+
+static const char *tuicon_ui_flow_name(TuiconFlowControl flow) {
+    return flow == TUICON_FLOW_SOFTWARE ? "Software" : flow == TUICON_FLOW_HARDWARE ? "Hardware" : "None";
+}
+
+static const char *tuicon_ui_setting_name(unsigned setting_index) {
+    static const char *const names[] = {
+        "Baud rate", "Data bits", "Parity", "Stop bits", "Flow control", "DTR / RTS", "Text wrap"
+    };
+    return setting_index < sizeof(names) / sizeof(names[0]) ? names[setting_index] : "Setting";
+}
+
+static size_t tuicon_ui_setting_options(unsigned setting_index, const char *options[], size_t capacity) {
+    static const char *const baud[] = { "50", "75", "110", "134", "150", "200", "300", "600", "1200", "1800",
+                                        "2400", "4800", "9600", "19200", "38400", "57600", "115200", "230400",
+                                        "460800", "921600", "Custom..." };
+    static const char *const data_bits[] = { "5", "6", "7", "8" };
+    static const char *const parity[] = { "None", "Even", "Odd" };
+    static const char *const stop_bits[] = { "1", "2" };
+    static const char *const flow[] = { "None", "Software (XON/XOFF)", "Hardware (RTS/CTS)" };
+    static const char *const modem[] = { "DTR Off, RTS Off", "DTR On, RTS Off", "DTR Off, RTS On", "DTR On, RTS On" };
+    static const char *const wrap[] = { "On", "Off" };
+    const char *const *values = NULL;
+    size_t count = 0U, index;
+    switch (setting_index) {
+    case 0U: values = baud; count = sizeof(baud) / sizeof(baud[0]); break;
+    case 1U: values = data_bits; count = sizeof(data_bits) / sizeof(data_bits[0]); break;
+    case 2U: values = parity; count = sizeof(parity) / sizeof(parity[0]); break;
+    case 3U: values = stop_bits; count = sizeof(stop_bits) / sizeof(stop_bits[0]); break;
+    case 4U: values = flow; count = sizeof(flow) / sizeof(flow[0]); break;
+    case 5U: values = modem; count = sizeof(modem) / sizeof(modem[0]); break;
+    case 6U: values = wrap; count = sizeof(wrap) / sizeof(wrap[0]); break;
+    default: break;
+    }
+    if (options == NULL) return count;
+    if (count > capacity) count = capacity;
+    for (index = 0U; index < count; index++) options[index] = values[index];
+    return count;
+}
+
+static void tuicon_ui_keep_choice_visible(TuiconUi *ui) {
+    int available_rows;
+    if (ui == NULL) return;
+    available_rows = ui->layout.settings_choice_popup.height - 4;
+    if (available_rows <= 0) return;
+    if (ui->setting_choice < ui->setting_choice_scroll) ui->setting_choice_scroll = ui->setting_choice;
+    else if (ui->setting_choice >= ui->setting_choice_scroll + (unsigned)available_rows) {
+        ui->setting_choice_scroll = ui->setting_choice - (unsigned)available_rows + 1U;
+    }
+}
+
+static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *buffer, TuiconRect rectangle,
+                                size_t scroll_offset, bool wrap_text) {
+    uint8_t bytes[4096];
+    size_t visible, take, index;
+    int x, y, right, bottom;
+    if (rectangle.width < 8 || rectangle.height < 4) return;
+    right = rectangle.x + rectangle.width - 2; bottom = rectangle.y + rectangle.height - 1;
+    visible = (size_t)(right - rectangle.x - 1) * (size_t)(bottom - rectangle.y - 2);
+    if (visible > sizeof(bytes)) visible = sizeof(bytes);
+    take = buffer->length < visible ? buffer->length : visible;
+    if (scroll_offset > buffer->length - take) scroll_offset = buffer->length - take;
+    (void)tuicon_buffer_peek(buffer, buffer->length - take - scroll_offset, bytes, take);
+    if (take == 0U) {
+        tuicon_ui_text(renderer, rectangle.x + 2, rectangle.y + 2, rectangle.width - 4,
+                       "No serial data yet. Focus this panel to type directly.", TUICON_COLOR_MUTED,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        return;
+    }
+    x = rectangle.x + 2; y = rectangle.y + 2;
+    for (index = 0U; index < take && y < bottom; index++) {
+        uint8_t value = bytes[index];
+        if (value == '\r') { x = rectangle.x + 2; continue; }
+        if (value == '\n') { x = rectangle.x + 2; y++; continue; }
+        if (value == '\b' || value == 0x7fU) { if (x > rectangle.x + 2) x--; continue; }
+        if (value == '\t') {
+            do { tuicon_renderer_put(renderer, x++, y, ' ', TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE); }
+            while (x < right && (x - (rectangle.x + 2)) % 4 != 0);
+            if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
+            continue;
+        }
+        tuicon_renderer_put(renderer, x, y, value >= 0x20U && value <= 0x7eU ? (uint32_t)value : (uint32_t)'.',
+                            TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        x++;
+        if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
+        if (!wrap_text && x >= right) break;
+    }
+}
+
+static void tuicon_ui_hexdump(TuiconRenderer *renderer, const TuiconBuffer *buffer, TuiconRect rectangle,
+                              size_t scroll_offset) {
+    uint8_t bytes[256];
+    size_t take, start, row;
+    char line[160];
+    int rows = rectangle.height - 4;
+    if (rows <= 0) return;
+    take = (size_t)rows * 16U;
+    if (take > sizeof(bytes)) take = sizeof(bytes);
+    if (take > buffer->length) take = buffer->length;
+    if (scroll_offset > buffer->length - take) scroll_offset = buffer->length - take;
+    start = buffer->length - take - scroll_offset;
+    (void)tuicon_buffer_peek(buffer, start, bytes, take);
+    for (row = 0U; row * 16U < take; row++) {
+        size_t column, used = 0U, count = take - row * 16U;
+        if (count > 16U) count = 16U;
+        (void)snprintf(line, sizeof(line), "%08zx  ", start + row * 16U);
+        used = strlen(line);
+        for (column = 0U; column < 16U; column++) {
+            if (column < count) (void)snprintf(line + used, sizeof(line) - used, "%02X ", bytes[row * 16U + column]);
+            else (void)snprintf(line + used, sizeof(line) - used, "   ");
+            used += 3U;
+        }
+        if (used + 2U < sizeof(line)) line[used++] = '|';
+        for (column = 0U; column < count && used + 2U < sizeof(line); column++) {
+            uint8_t value = bytes[row * 16U + column]; line[used++] = value >= 0x20U && value <= 0x7eU ? (char)value : '.';
+        }
+        if (used + 1U < sizeof(line)) line[used++] = '|';
+        line[used] = '\0';
+        tuicon_ui_text(renderer, rectangle.x + 2, rectangle.y + 2 + (int)row, rectangle.width - 4, line,
+                       TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    }
+}
+
+static void tuicon_ui_queue_terminal_input(TuiconUi *ui, const uint8_t *data, size_t length) {
+    if (length > sizeof(ui->terminal_input)) length = sizeof(ui->terminal_input);
+    memcpy(ui->terminal_input, data, length);
+    ui->terminal_input_length = length;
+}
+
+static TuiconAction tuicon_ui_terminal_event(TuiconUi *ui, const TuiconInputEvent *event) {
+    uint8_t sequence[4];
+    if (event->key == TUICON_KEY_PRINTABLE || event->key == TUICON_KEY_PASTE) {
+        tuicon_ui_queue_terminal_input(ui, &event->byte, 1U);
+    } else if (event->key == TUICON_KEY_ENTER) {
+        sequence[0] = '\r'; tuicon_ui_queue_terminal_input(ui, sequence, 1U);
+    } else if (event->key == TUICON_KEY_BACKSPACE) {
+        sequence[0] = 0x7fU; tuicon_ui_queue_terminal_input(ui, sequence, 1U);
+    } else if (event->key == TUICON_KEY_TAB) {
+        sequence[0] = '\t'; tuicon_ui_queue_terminal_input(ui, sequence, 1U);
+    } else if (event->key == TUICON_KEY_ESCAPE) {
+        sequence[0] = 0x1bU; tuicon_ui_queue_terminal_input(ui, sequence, 1U);
+    } else if (event->key == TUICON_KEY_CONTROL) {
+        sequence[0] = (uint8_t)event->control; tuicon_ui_queue_terminal_input(ui, sequence, 1U);
+    } else {
+        sequence[0] = 0x1bU; sequence[1] = '[';
+        if (event->key == TUICON_KEY_UP) sequence[2] = 'A';
+        else if (event->key == TUICON_KEY_DOWN) sequence[2] = 'B';
+        else if (event->key == TUICON_KEY_RIGHT) sequence[2] = 'C';
+        else if (event->key == TUICON_KEY_LEFT) sequence[2] = 'D';
+        else if (event->key == TUICON_KEY_HOME) sequence[2] = 'H';
+        else if (event->key == TUICON_KEY_END) sequence[2] = 'F';
+        else if (event->key == TUICON_KEY_DELETE) { sequence[2] = '3'; sequence[3] = '~'; tuicon_ui_queue_terminal_input(ui, sequence, sizeof(sequence)); return ACTION_TERMINAL_INPUT; }
+        else return ACTION_NONE;
+        tuicon_ui_queue_terminal_input(ui, sequence, sizeof(sequence));
+    }
+    return ACTION_TERMINAL_INPUT;
+}
+
+void tuicon_ui_set_status(TuiconUi *ui, const char *message) {
+    if (ui != NULL && message != NULL) (void)snprintf(ui->status, sizeof(ui->status), "%s", message);
+}
+
+TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event) {
+    if (ui == NULL || event == NULL) return ACTION_NONE;
+    if (event->type == TUICON_INPUT_MOUSE) {
+        if (event->mouse_wheel) return event->mouse_button == 0 ? ACTION_SCROLL_UP : ACTION_SCROLL_DOWN;
+        if (!event->mouse_pressed) return ACTION_NONE;
+        if (ui->help_open) return ACTION_CLOSE_MODAL;
+        if (ui->log_open) {
+            int columns = ui->layout.terminal.width + 2;
+            int rows = ui->layout.status.y + ui->layout.status.height;
+            TuiconRect modal = { columns / 4, rows / 4, columns / 2, rows / 2 };
+            if (tuicon_ui_hit(&modal, event->mouse_x, event->mouse_y)) {
+                return event->mouse_y >= modal.y + modal.height - 3 ? ACTION_TOGGLE_LOGGING : ACTION_TOGGLE_LOG_FORMAT;
+            }
+            return ACTION_NONE;
+        }
+        if (ui->settings_choice_open) {
+            if (tuicon_ui_hit(&ui->layout.settings_choice_popup, event->mouse_x, event->mouse_y)) {
+                size_t count = tuicon_ui_setting_options(ui->setting_index, NULL, 0U);
+                int row = event->mouse_y - ui->layout.settings_choice_popup.y - 2 + (int)ui->setting_choice_scroll;
+                if (row >= 0 && (size_t)row < count) {
+                    ui->setting_choice = (unsigned)row;
+                    return ACTION_APPLY_SETTING_CHOICE;
+                }
+            }
+            return ACTION_NONE;
+        }
+        if (ui->custom_baud_open) {
+            if (tuicon_ui_hit(&ui->layout.custom_baud_popup, event->mouse_x, event->mouse_y) &&
+                event->mouse_y >= ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 3) {
+                return ACTION_APPLY_CUSTOM_BAUD;
+            }
+            return ACTION_NONE;
+        }
+        if (ui->ports_open && tuicon_ui_hit(&ui->layout.ports_popup, event->mouse_x, event->mouse_y)) {
+            int row = event->mouse_y - ui->layout.ports_popup.y - 1;
+            if (row >= 0 && (size_t)row < ui->port_count) {
+                ui->selected_port = (size_t)row;
+                ui->focus = TUICON_FOCUS_PORTS;
+                return ACTION_CONNECT_TOGGLE;
+            }
+            ui->focus = TUICON_FOCUS_PORTS;
+        } else if (ui->settings_open && tuicon_ui_hit(&ui->layout.settings_popup, event->mouse_x, event->mouse_y)) {
+            int row = event->mouse_y - ui->layout.settings_popup.y - 2;
+            if (row >= 0 && row < 7) {
+                ui->setting_index = (unsigned)row;
+                ui->focus = TUICON_FOCUS_CONNECTION;
+                return ACTION_OPEN_SETTING_CHOICES;
+            }
+            ui->focus = TUICON_FOCUS_CONNECTION;
+        } else if (tuicon_ui_hit(&ui->layout.top_ports, event->mouse_x, event->mouse_y)) {
+            return ACTION_TOGGLE_PORTS;
+        } else if (tuicon_ui_hit(&ui->layout.top_settings, event->mouse_x, event->mouse_y)) {
+            return ACTION_TOGGLE_SETTINGS;
+        } else if (ui->ports_open && tuicon_ui_hit(&ui->layout.top_refresh, event->mouse_x, event->mouse_y)) {
+            return ACTION_REFRESH_PORTS;
+        } else if (tuicon_ui_hit(&ui->layout.top_hex, event->mouse_x, event->mouse_y)) {
+            return ACTION_TOGGLE_HEX;
+        } else if (tuicon_ui_hit(&ui->layout.top_log, event->mouse_x, event->mouse_y)) {
+            return ACTION_TOGGLE_LOG_MENU;
+        } else if (tuicon_ui_hit(&ui->layout.terminal, event->mouse_x, event->mouse_y)) {
+            ui->focus = TUICON_FOCUS_TERMINAL;
+        }
+        return ACTION_NONE;
+    }
+    if (ui->help_open) {
+        return event->key == TUICON_KEY_ESCAPE || event->key == TUICON_KEY_F1 || event->key == TUICON_KEY_ENTER
+                   ? ACTION_CLOSE_MODAL : ACTION_NONE;
+    }
+    if (event->key == TUICON_KEY_F1) return ACTION_SHOW_HELP;
+    if (event->key == TUICON_KEY_F2) return ACTION_TOGGLE_PORTS;
+    if (event->key == TUICON_KEY_F3) return ACTION_TOGGLE_SETTINGS;
+    if (event->key == TUICON_KEY_F4) return ACTION_TOGGLE_HEX;
+    if (event->key == TUICON_KEY_F5 && ui->ports_open) return ACTION_REFRESH_PORTS;
+    if (event->key == TUICON_KEY_F6) return ACTION_TOGGLE_LOG_MENU;
+    if (event->key == TUICON_KEY_CONTROL) {
+        switch (event->control) {
+        case 17: return ACTION_QUIT;
+        case 15: return ACTION_CONNECT_TOGGLE;
+        case 12: ui->focus = TUICON_FOCUS_TERMINAL; return ACTION_NONE;
+        case 11: return ACTION_CLEAR_VIEW;
+        case 19: return ACTION_TOGGLE_BATCH_SEND;
+        case 22: return ACTION_TOGGLE_VIEW_MODE;
+        case 18: return ACTION_FORCE_REDRAW;
+        default: break;
+        }
+    }
+    if (ui->batch_send_open) {
+        if (event->key == TUICON_KEY_ESCAPE) return ACTION_TOGGLE_BATCH_SEND;
+        if (event->key == TUICON_KEY_ENTER) return ACTION_SEND;
+        if ((event->key == TUICON_KEY_PRINTABLE || event->key == TUICON_KEY_PASTE) &&
+            ui->editor_length + 1U < sizeof(ui->editor)) {
+            ui->editor[ui->editor_length++] = (char)event->byte;
+            ui->editor_cursor = ui->editor_length;
+            ui->editor[ui->editor_length] = '\0';
+        } else if ((event->key == TUICON_KEY_PRINTABLE || event->key == TUICON_KEY_PASTE) &&
+                   ui->editor_length + 1U >= sizeof(ui->editor)) {
+            tuicon_ui_set_status(ui, "Batch buffer limit reached (1023 bytes).");
+        }
+        if (event->key == TUICON_KEY_BACKSPACE && ui->editor_length > 0U) {
+            ui->editor[--ui->editor_length] = '\0'; ui->editor_cursor = ui->editor_length;
+        }
+        return ACTION_NONE;
+    }
+    if (ui->hex_open) {
+        if (event->key == TUICON_KEY_ESCAPE) return ACTION_TOGGLE_HEX;
+        if (event->key == TUICON_KEY_ENTER) return ACTION_SEND_HEX;
+        if (event->key == TUICON_KEY_PAGE_UP) return ACTION_SCROLL_UP;
+        if (event->key == TUICON_KEY_PAGE_DOWN) return ACTION_SCROLL_DOWN;
+        if (event->key == TUICON_KEY_END) return ACTION_SCROLL_END;
+        if ((event->key == TUICON_KEY_PRINTABLE || event->key == TUICON_KEY_PASTE) &&
+            ui->hex_editor_length + 1U < sizeof(ui->hex_editor)) {
+            ui->hex_editor[ui->hex_editor_length++] = (char)event->byte;
+            ui->hex_editor[ui->hex_editor_length] = '\0';
+        }
+        if (event->key == TUICON_KEY_BACKSPACE && ui->hex_editor_length > 0U) {
+            ui->hex_editor[--ui->hex_editor_length] = '\0';
+        }
+        return ACTION_NONE;
+    }
+    if (ui->log_open) {
+        if (event->key == TUICON_KEY_ESCAPE || event->key == TUICON_KEY_F6) return ACTION_TOGGLE_LOG_MENU;
+        if (event->key == TUICON_KEY_ENTER) return ACTION_TOGGLE_LOGGING;
+        if (event->key == TUICON_KEY_LEFT || event->key == TUICON_KEY_RIGHT) return ACTION_TOGGLE_LOG_FORMAT;
+        return ACTION_NONE;
+    }
+    if (ui->custom_baud_open) {
+        if (event->key == TUICON_KEY_ESCAPE) return ACTION_OPEN_CUSTOM_BAUD;
+        if (event->key == TUICON_KEY_ENTER) return ACTION_APPLY_CUSTOM_BAUD;
+        if ((event->key == TUICON_KEY_PRINTABLE || event->key == TUICON_KEY_PASTE) && event->byte >= '0' && event->byte <= '9' &&
+            ui->custom_baud_length + 1U < sizeof(ui->custom_baud)) {
+            ui->custom_baud[ui->custom_baud_length++] = (char)event->byte;
+            ui->custom_baud[ui->custom_baud_length] = '\0';
+        }
+        if (event->key == TUICON_KEY_BACKSPACE && ui->custom_baud_length > 0U) {
+            ui->custom_baud[--ui->custom_baud_length] = '\0';
+        }
+        return ACTION_NONE;
+    }
+    if (ui->ports_open) {
+        if (event->key == TUICON_KEY_ESCAPE) return ACTION_TOGGLE_PORTS;
+        if (event->key == TUICON_KEY_UP) return ACTION_PORT_SELECT_PREVIOUS;
+        if (event->key == TUICON_KEY_DOWN) return ACTION_PORT_SELECT_NEXT;
+        if (event->key == TUICON_KEY_ENTER) return ACTION_CONNECT_TOGGLE;
+        return ACTION_NONE;
+    }
+    if (ui->settings_open) {
+        if (ui->settings_choice_open) {
+            size_t count = tuicon_ui_setting_options(ui->setting_index, NULL, 0U);
+            if (event->key == TUICON_KEY_ESCAPE) return ACTION_OPEN_SETTING_CHOICES;
+            if (event->key == TUICON_KEY_UP && count > 0U) {
+                ui->setting_choice = ui->setting_choice == 0U ? (unsigned)count - 1U : ui->setting_choice - 1U;
+                tuicon_ui_keep_choice_visible(ui);
+                return ACTION_NONE;
+            }
+            if (event->key == TUICON_KEY_DOWN && count > 0U) {
+                ui->setting_choice = (ui->setting_choice + 1U) % (unsigned)count;
+                tuicon_ui_keep_choice_visible(ui);
+                return ACTION_NONE;
+            }
+            if (event->key == TUICON_KEY_ENTER) return ACTION_APPLY_SETTING_CHOICE;
+            return ACTION_NONE;
+        }
+        if (event->key == TUICON_KEY_ESCAPE) return ACTION_TOGGLE_SETTINGS;
+        if (event->key == TUICON_KEY_UP) return ACTION_SETTING_SELECT_PREVIOUS;
+        if (event->key == TUICON_KEY_DOWN) return ACTION_SETTING_SELECT_NEXT;
+        if (event->key == TUICON_KEY_ENTER) return ACTION_OPEN_SETTING_CHOICES;
+        return ACTION_NONE;
+    }
+    if (event->key == TUICON_KEY_TAB) return ACTION_FOCUS_NEXT;
+    if (event->key == TUICON_KEY_SHIFT_TAB) return ACTION_FOCUS_PREVIOUS;
+    if (event->key == TUICON_KEY_ENTER) {
+        if (ui->focus == TUICON_FOCUS_PORTS) return ACTION_TOGGLE_PORTS;
+        if (ui->focus == TUICON_FOCUS_CONNECTION) return ACTION_TOGGLE_SETTINGS;
+        if (ui->focus == TUICON_FOCUS_EDITOR) return ACTION_TOGGLE_HEX;
+        if (ui->focus == TUICON_FOCUS_SEND && ui->ports_open) return ACTION_REFRESH_PORTS;
+        if (ui->focus == TUICON_FOCUS_STATUS) return ACTION_TOGGLE_LOG_MENU;
+    }
+    if (ui->focus == TUICON_FOCUS_TERMINAL) {
+        if (event->key == TUICON_KEY_PAGE_UP) return ACTION_SCROLL_UP;
+        if (event->key == TUICON_KEY_PAGE_DOWN) return ACTION_SCROLL_DOWN;
+        return tuicon_ui_terminal_event(ui, event);
+    }
+    if (event->key == TUICON_KEY_PAGE_UP) return ACTION_SCROLL_UP;
+    if (event->key == TUICON_KEY_PAGE_DOWN) return ACTION_SCROLL_DOWN;
+    if (event->key == TUICON_KEY_END) return ACTION_SCROLL_END;
+    return ACTION_NONE;
+}
+
+static void tuicon_ui_render_batch(TuiconUi *ui, TuiconRenderer *renderer) {
+    TuiconRect modal = { renderer->columns / 8, renderer->rows / 5, renderer->columns * 3 / 4,
+                         renderer->rows * 3 / 5 };
+    size_t index;
+    int x = modal.x + 2, y = modal.y + 2;
+    tuicon_ui_box(renderer, modal, "Batch Send", true);
+    tuicon_ui_text(renderer, x, y++, modal.width - 4,
+                   "Paste or type commands. Enter queues all bytes exactly; Esc/Ctrl+S closes.",
+                   TUICON_COLOR_YELLOW, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    for (index = 0U; index < ui->editor_length && y < modal.y + modal.height - 2; index++) {
+        if (ui->editor[index] == '\n') { y++; x = modal.x + 2; }
+        else if (x < modal.x + modal.width - 2) {
+            uint8_t byte = (uint8_t)ui->editor[index];
+            uint32_t glyph = byte >= 0x20U ? (uint32_t)byte : (uint32_t)'.';
+            tuicon_renderer_put(renderer, x++, y, glyph,
+                                TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        }
+    }
+    tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2, modal.width - 4,
+                   "[ Enter: Send batch ]", TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+}
+
+void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial *serial) {
+    char top[512], title[64], settings[7][64];
+    size_t index;
+    tuicon_renderer_clear(renderer, TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG);
+    tuicon_ui_calculate_layout(&ui->layout, renderer->columns, renderer->rows);
+    if (ui->layout.too_small) {
+        tuicon_ui_text(renderer, 1, 1, renderer->columns - 2, "Terminal too small. Resize to at least 32x10.",
+                       TUICON_COLOR_YELLOW, TUICON_COLOR_PANEL_BG, TUICON_ATTR_BOLD);
+        return;
+    }
+    tuicon_ui_fill(renderer, (TuiconRect){ 0, 0, renderer->columns, 1 }, TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG);
+    tuicon_ui_text(renderer, 1, 0, renderer->columns - 2, "TUICON", TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
+    tuicon_ui_text(renderer, ui->layout.top_ports.x, 0, ui->layout.top_ports.width, "[F2 Ports]",
+                   ui->ports_open || ui->focus == TUICON_FOCUS_PORTS ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG,
+                   ui->ports_open || ui->focus == TUICON_FOCUS_PORTS ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+    tuicon_ui_text(renderer, ui->layout.top_settings.x, 0, ui->layout.top_settings.width, "[F3 Settings]",
+                   ui->settings_open || ui->focus == TUICON_FOCUS_CONNECTION ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG,
+                   ui->settings_open || ui->focus == TUICON_FOCUS_CONNECTION ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+    tuicon_ui_text(renderer, ui->layout.top_hex.x, 0, ui->layout.top_hex.width, "[F4 HEX]",
+                   ui->hex_open || ui->focus == TUICON_FOCUS_EDITOR ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG,
+                   ui->hex_open || ui->focus == TUICON_FOCUS_EDITOR ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+    if (ui->ports_open) {
+        tuicon_ui_text(renderer, ui->layout.top_refresh.x, 0, ui->layout.top_refresh.width, "[F5 Refresh]",
+                       ui->focus == TUICON_FOCUS_SEND ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG,
+                       ui->focus == TUICON_FOCUS_SEND ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+    }
+    tuicon_ui_text(renderer, ui->layout.top_log.x, 0, ui->layout.top_log.width, "[F6 Log]",
+                   ui->log_open || ui->logging_enabled || ui->focus == TUICON_FOCUS_STATUS ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT,
+                   TUICON_COLOR_BLUE_BG, ui->log_open || ui->focus == TUICON_FOCUS_STATUS ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+    tuicon_ui_text(renderer, ui->layout.top_log.x + ui->layout.top_log.width + 1, 0,
+                   renderer->columns - ui->layout.top_log.x - ui->layout.top_log.width - 2,
+                   "[F1 Help]  [Ctrl+S Batch]", TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
+    tuicon_ui_text(renderer, 1, 1, renderer->columns - 2,
+                   "Terminal: type directly | Ctrl+S batch send | Ctrl+K clear | Ctrl+O connect | F1 help",
+                   TUICON_COLOR_MUTED, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    tuicon_ui_box(renderer, ui->layout.terminal, ui->hex_open ? " HEX Dump  [buffered send] " : " Terminal  [direct input] ",
+                  ui->focus == TUICON_FOCUS_TERMINAL || ui->hex_open);
+    if (ui->hex_open) tuicon_ui_hexdump(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset);
+    else tuicon_ui_text_view(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset, ui->wrap_text);
+    tuicon_ui_fill(renderer, ui->layout.status, TUICON_COLOR_TEXT, TUICON_COLOR_STATUS_BG);
+    (void)snprintf(top, sizeof(top), "%s  Port: %s  %u %u%c%u  Flow: %s  RX: %zu B  TX: %zu B",
+                   serial->fd >= 0 ? "CONNECTED" : "DISCONNECTED", serial->fd >= 0 ? serial->path : "--",
+                   serial->config.baud_rate, serial->config.data_bits,
+                   serial->config.parity == TUICON_PARITY_NONE ? 'N' : serial->config.parity == TUICON_PARITY_EVEN ? 'E' : 'O',
+                   serial->config.stop_bits, tuicon_ui_flow_name(serial->config.flow_control), serial->rx_total,
+                   serial->tx_total);
+    tuicon_ui_text(renderer, 1, ui->layout.status.y, renderer->columns - 2, top,
+                   TUICON_COLOR_TEXT, TUICON_COLOR_STATUS_BG, TUICON_ATTR_BOLD);
+    tuicon_ui_text(renderer, 1, ui->layout.status.y + 1, renderer->columns - 2, ui->status,
+                   TUICON_COLOR_TEXT, TUICON_COLOR_STATUS_BG, TUICON_ATTR_NONE);
+    if (ui->ports_open) {
+        (void)snprintf(title, sizeof(title), " Ports  [Enter: Connect] ");
+        tuicon_ui_box(renderer, ui->layout.ports_popup, title, true);
+        if (ui->port_count == 0U) tuicon_ui_text(renderer, ui->layout.ports_popup.x + 2, ui->layout.ports_popup.y + 2,
+                                                  ui->layout.ports_popup.width - 4, "No ports found", TUICON_COLOR_MUTED,
+                                                  TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        for (index = 0U; index < ui->port_count && (int)index < ui->layout.ports_popup.height - 3; index++) {
+            tuicon_ui_text(renderer, ui->layout.ports_popup.x + 2, ui->layout.ports_popup.y + 1 + (int)index,
+                           ui->layout.ports_popup.width - 4, ui->ports[index],
+                           index == ui->selected_port ? TUICON_COLOR_CYAN : TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG,
+                           index == ui->selected_port ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+        }
+        tuicon_ui_text(renderer, ui->layout.ports_popup.x + 2, ui->layout.ports_popup.y + ui->layout.ports_popup.height - 2,
+                       ui->layout.ports_popup.width - 4, "F5 refresh  Click/Enter connect  Esc/F2 close", TUICON_COLOR_MUTED,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    }
+    if (ui->settings_open) {
+        tuicon_ui_box(renderer, ui->layout.settings_popup, " Serial Settings ", true);
+        (void)snprintf(settings[0], sizeof(settings[0]), "Baud: %u", serial->config.baud_rate);
+        (void)snprintf(settings[1], sizeof(settings[1]), "Data bits: %u", serial->config.data_bits);
+        (void)snprintf(settings[2], sizeof(settings[2]), "Parity: %s", tuicon_ui_parity_name(serial->config.parity));
+        (void)snprintf(settings[3], sizeof(settings[3]), "Stop bits: %u", serial->config.stop_bits);
+        (void)snprintf(settings[4], sizeof(settings[4]), "Flow: %s", tuicon_ui_flow_name(serial->config.flow_control));
+        (void)snprintf(settings[5], sizeof(settings[5]), "DTR/RTS: %s/%s", serial->config.dtr ? "On" : "Off", serial->config.rts ? "On" : "Off");
+        (void)snprintf(settings[6], sizeof(settings[6]), "Text wrap: %s", ui->wrap_text ? "On" : "Off");
+        for (index = 0U; index < 7U; index++) {
+            tuicon_ui_text(renderer, ui->layout.settings_popup.x + 2, ui->layout.settings_popup.y + 2 + (int)index,
+                           ui->layout.settings_popup.width - 4, settings[index],
+                           index == ui->setting_index ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT,
+                           TUICON_COLOR_PANEL_BG, index == ui->setting_index ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+        }
+        tuicon_ui_text(renderer, ui->layout.settings_popup.x + 2, ui->layout.settings_popup.y + 9,
+                       ui->layout.settings_popup.width - 4, "Up/Down select  Enter/click: choices", TUICON_COLOR_MUTED,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, ui->layout.settings_popup.x + 2, ui->layout.settings_popup.y + 10,
+                       ui->layout.settings_popup.width - 4, "Esc/F3 close", TUICON_COLOR_MUTED,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    }
+    if (ui->settings_choice_open) {
+        const char *options[TUICON_SETTING_OPTION_CAPACITY];
+        size_t option_count = tuicon_ui_setting_options(ui->setting_index, options, sizeof(options) / sizeof(options[0]));
+        int available_rows = ui->layout.settings_choice_popup.height - 4;
+        (void)snprintf(title, sizeof(title), " %s ", tuicon_ui_setting_name(ui->setting_index));
+        tuicon_ui_box(renderer, ui->layout.settings_choice_popup, title, true);
+        tuicon_ui_keep_choice_visible(ui);
+        for (index = ui->setting_choice_scroll; index < option_count && (int)(index - ui->setting_choice_scroll) < available_rows; index++) {
+            tuicon_ui_text(renderer, ui->layout.settings_choice_popup.x + 2,
+                           ui->layout.settings_choice_popup.y + 2 + (int)(index - ui->setting_choice_scroll),
+                           ui->layout.settings_choice_popup.width - 4, options[index],
+                           index == ui->setting_choice ? TUICON_COLOR_YELLOW : TUICON_COLOR_TEXT,
+                           TUICON_COLOR_PANEL_BG, index == ui->setting_choice ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
+        }
+        tuicon_ui_text(renderer, ui->layout.settings_choice_popup.x + 2,
+                       ui->layout.settings_choice_popup.y + ui->layout.settings_choice_popup.height - 2,
+                       ui->layout.settings_choice_popup.width - 4, "Up/Down select  Enter/click apply  Esc cancel",
+                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    }
+    if (ui->custom_baud_open) {
+        TuiconRect input = { ui->layout.custom_baud_popup.x + 2, ui->layout.custom_baud_popup.y + 4,
+                             ui->layout.custom_baud_popup.width - 4, 1 };
+        tuicon_ui_box(renderer, ui->layout.custom_baud_popup, " Custom Baud Rate ", true);
+        tuicon_ui_text(renderer, ui->layout.custom_baud_popup.x + 2, ui->layout.custom_baud_popup.y + 2,
+                       ui->layout.custom_baud_popup.width - 4, "Enter 1 to 4000000 (digits only).", TUICON_COLOR_TEXT,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_fill(renderer, input, TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG);
+        tuicon_ui_text(renderer, input.x, input.y, input.width, "Baud> ", TUICON_COLOR_YELLOW,
+                       TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
+        tuicon_ui_text(renderer, input.x + 6, input.y, input.width - 6, ui->custom_baud,
+                       TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, ui->layout.custom_baud_popup.x + 2,
+                       ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 2,
+                       ui->layout.custom_baud_popup.width - 4, "Enter/click: apply  Esc: cancel",
+                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    }
+    if (ui->hex_open) {
+        TuiconRect editor = { ui->layout.terminal.x + 2, ui->layout.terminal.y + ui->layout.terminal.height - 3,
+                              ui->layout.terminal.width - 4, 1 };
+        tuicon_ui_fill(renderer, editor, TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG);
+        tuicon_ui_text(renderer, editor.x, editor.y, editor.width,
+                       "HEX> ", TUICON_COLOR_YELLOW, TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
+        tuicon_ui_text(renderer, editor.x + 5, editor.y, editor.width - 5, ui->hex_editor,
+                       TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
+    }
+    if (ui->log_open) {
+        TuiconRect modal = { renderer->columns / 4, renderer->rows / 4, renderer->columns / 2, renderer->rows / 2 };
+        tuicon_ui_box(renderer, modal, " Capture Log ", true);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 2, modal.width - 4,
+                       ui->logging_enabled ? "Logging: ON" : "Logging: OFF", TUICON_COLOR_YELLOW,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_BOLD);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 4, modal.width - 4,
+                       ui->log_raw ? "Format: raw direction + length + bytes" : "Format: text HEX records",
+                       TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 6, modal.width - 4,
+                       "File: ./tuicon-capture.log (0600)", TUICON_COLOR_MUTED, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2, modal.width - 4,
+                       "[ Enter: Toggle ]  [ Left/Right: Format ]  [ Esc/F6: Close ]",
+                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    }
+    if (ui->batch_send_open) tuicon_ui_render_batch(ui, renderer);
+    if (ui->help_open) {
+        TuiconRect modal = { renderer->columns / 6, renderer->rows / 5, renderer->columns * 2 / 3,
+                             renderer->rows * 3 / 5 };
+        tuicon_ui_box(renderer, modal, " Help ", true);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 2, modal.width - 4,
+                       "Terminal: Enter=CR, Backspace=DEL, Delete=CSI 3~, arrows/Home/End=CSI.", TUICON_COLOR_CYAN,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 4, modal.width - 4,
+                       "F2 Ports | F3 Settings | F4 HEX buffered send | F5 refresh (Ports) | F6 Log",
+                       TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 5, modal.width - 4,
+                       "PageUp/PageDown or wheel scrolls. Ctrl+K clears. Ctrl+S sends a buffered command batch.", TUICON_COLOR_TEXT,
+                       TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    }
+}

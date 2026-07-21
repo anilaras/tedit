@@ -1,0 +1,63 @@
+#ifndef TUICON_UI_H
+#define TUICON_UI_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include "tuicon/action.h"
+#include "tuicon/input.h"
+#include "tuicon/renderer.h"
+#include "tuicon/serial.h"
+
+typedef struct TuiconRect { int x; int y; int width; int height; } TuiconRect;
+typedef enum TuiconFocus { TUICON_FOCUS_PORTS, TUICON_FOCUS_TERMINAL, TUICON_FOCUS_CONNECTION,
+                           TUICON_FOCUS_EDITOR, TUICON_FOCUS_SEND, TUICON_FOCUS_STATUS, TUICON_FOCUS_COUNT } TuiconFocus;
+typedef enum TuiconViewMode { TUICON_VIEW_ASCII, TUICON_VIEW_HEX, TUICON_VIEW_MIXED } TuiconViewMode;
+typedef struct TuiconLayout {
+    TuiconRect ports, terminal, connection, editor, send_button, status;
+    TuiconRect top_ports, top_settings, top_hex, top_refresh, top_log, ports_popup, settings_popup, settings_choice_popup, custom_baud_popup;
+    bool compact;
+    bool too_small;
+} TuiconLayout;
+typedef struct TuiconUi {
+    TuiconLayout layout;
+    TuiconFocus focus;
+    TuiconViewMode view_mode;
+    bool follow;
+    bool help_open;
+    bool batch_send_open;
+    bool ports_open;
+    bool settings_open;
+    bool hex_open;
+    bool log_open;
+    bool settings_choice_open;
+    bool custom_baud_open;
+    bool wrap_text;
+    unsigned setting_index;
+    unsigned setting_choice;
+    unsigned setting_choice_scroll;
+    size_t selected_port;
+    char ports[TUICON_SERIAL_PORT_CAPACITY][TUICON_SERIAL_PATH_CAPACITY];
+    size_t port_count;
+    char editor[1024];
+    size_t editor_length;
+    size_t editor_cursor;
+    uint8_t terminal_input[8];
+    size_t terminal_input_length;
+    size_t scroll_offset;
+    char hex_editor[1024];
+    size_t hex_editor_length;
+    bool logging_enabled;
+    bool log_raw;
+    char custom_baud[16];
+    size_t custom_baud_length;
+    char status[160];
+} TuiconUi;
+
+void tuicon_ui_init(TuiconUi *ui);
+void tuicon_ui_calculate_layout(TuiconLayout *layout, int columns, int rows);
+bool tuicon_ui_hit(const TuiconRect *rectangle, int x, int y);
+TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event);
+void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial *serial);
+void tuicon_ui_set_status(TuiconUi *ui, const char *message);
+
+#endif

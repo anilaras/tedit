@@ -1,0 +1,128 @@
+#include "tuicon/input.h"
+
+#include <string.h>
+#include <stdio.h>
+
+static void tuicon_input_push(TuiconInputDecoder *decoder, TuiconInputEvent event) {
+    size_t index;
+    if (decoder->event_length == TUICON_INPUT_EVENT_CAPACITY) return;
+    index = (decoder->event_head + decoder->event_length) % TUICON_INPUT_EVENT_CAPACITY;
+    decoder->events[index] = event;
+    decoder->event_length++;
+}
+
+static void tuicon_input_key(TuiconInputDecoder *decoder, TuiconKey key, uint8_t byte, int control) {
+    TuiconInputEvent event;
+    memset(&event, 0, sizeof(event));
+    event.type = TUICON_INPUT_KEY; event.key = key; event.byte = byte; event.control = control;
+    tuicon_input_push(decoder, event);
+}
+
+static bool tuicon_input_sequence_is(const TuiconInputDecoder *decoder, const char *sequence) {
+    size_t length = strlen(sequence);
+    return decoder->sequence_length == length && memcmp(decoder->sequence, sequence, length) == 0;
+}
+
+static bool tuicon_input_sequence_prefix(const TuiconInputDecoder *decoder, const char *sequence) {
+    size_t length = strlen(sequence);
+    return decoder->sequence_length <= length && memcmp(decoder->sequence, sequence, decoder->sequence_length) == 0;
+}
+
+static void tuicon_input_mouse(TuiconInputDecoder *decoder) {
+    unsigned button = 0U, x = 0U, y = 0U;
+    char suffix = '\0';
+    TuiconInputEvent event;
+    if (sscanf((const char *)decoder->sequence, "\033[<%u;%u;%u%c", &button, &x, &y, &suffix) != 4 ||
+        (suffix != 'M' && suffix != 'm') || x == 0U || y == 0U || x > 10000U || y > 10000U) {
+        tuicon_input_key(decoder, TUICON_KEY_UNKNOWN, 0U, 0);
+        return;
+    }
+    memset(&event, 0, sizeof(event));
+    event.type = TUICON_INPUT_MOUSE; event.mouse_x = (int)(x - 1U); event.mouse_y = (int)(y - 1U);
+    event.mouse_pressed = suffix == 'M'; event.mouse_button = (int)(button & 3U);
+    event.mouse_wheel = (button & 64U) != 0U;
+    tuicon_input_push(decoder, event);
+}
+
+static bool tuicon_input_parse_sequence(TuiconInputDecoder *decoder) {
+    if (tuicon_input_sequence_is(decoder, "\033[A")) { tuicon_input_key(decoder, TUICON_KEY_UP, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[B")) { tuicon_input_key(decoder, TUICON_KEY_DOWN, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[C")) { tuicon_input_key(decoder, TUICON_KEY_RIGHT, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[D")) { tuicon_input_key(decoder, TUICON_KEY_LEFT, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[H") || tuicon_input_sequence_is(decoder, "\033OH")) { tuicon_input_key(decoder, TUICON_KEY_HOME, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[F") || tuicon_input_sequence_is(decoder, "\033OF")) { tuicon_input_key(decoder, TUICON_KEY_END, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[5~")) { tuicon_input_key(decoder, TUICON_KEY_PAGE_UP, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[6~")) { tuicon_input_key(decoder, TUICON_KEY_PAGE_DOWN, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[3~")) { tuicon_input_key(decoder, TUICON_KEY_DELETE, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[Z")) { tuicon_input_key(decoder, TUICON_KEY_SHIFT_TAB, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033OP") || tuicon_input_sequence_is(decoder, "\033[11~")) { tuicon_input_key(decoder, TUICON_KEY_F1, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033OQ") || tuicon_input_sequence_is(decoder, "\033[12~")) { tuicon_input_key(decoder, TUICON_KEY_F2, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033OR") || tuicon_input_sequence_is(decoder, "\033[13~")) { tuicon_input_key(decoder, TUICON_KEY_F3, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033OS") || tuicon_input_sequence_is(decoder, "\033[14~")) { tuicon_input_key(decoder, TUICON_KEY_F4, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[15~")) { tuicon_input_key(decoder, TUICON_KEY_F5, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[17~")) { tuicon_input_key(decoder, TUICON_KEY_F6, 0U, 0); return true; }
+    if (tuicon_input_sequence_is(decoder, "\033[200~")) { decoder->in_paste = true; return true; }
+    if (decoder->sequence_length >= 6U && decoder->sequence[0] == 0x1bU && decoder->sequence[1] == '[' && decoder->sequence[2] == '<' &&
+        (decoder->sequence[decoder->sequence_length - 1U] == 'M' || decoder->sequence[decoder->sequence_length - 1U] == 'm')) {
+        decoder->sequence[decoder->sequence_length] = '\0'; tuicon_input_mouse(decoder); return true;
+    }
+    return false;
+}
+
+static bool tuicon_input_is_known_prefix(const TuiconInputDecoder *decoder) {
+    static const char *const sequences[] = { "\033[A", "\033[B", "\033[C", "\033[D", "\033[H", "\033[F", "\033OH", "\033OF", "\033[3~", "\033[5~", "\033[6~", "\033[Z", "\033OP", "\033OQ", "\033OR", "\033OS", "\033[11~", "\033[12~", "\033[13~", "\033[14~", "\033[15~", "\033[17~", "\033[200~" };
+    size_t index;
+    if (decoder->sequence_length >= 3U && decoder->sequence[0] == 0x1bU && decoder->sequence[1] == '[' && decoder->sequence[2] == '<') return true;
+    for (index = 0U; index < sizeof(sequences) / sizeof(sequences[0]); index++) if (tuicon_input_sequence_prefix(decoder, sequences[index])) return true;
+    return false;
+}
+
+static void tuicon_input_flush_sequence(TuiconInputDecoder *decoder) {
+    if (decoder->sequence_length == 1U && decoder->sequence[0] == 0x1bU) tuicon_input_key(decoder, TUICON_KEY_ESCAPE, 0U, 0);
+    else if (!tuicon_input_parse_sequence(decoder)) tuicon_input_key(decoder, TUICON_KEY_UNKNOWN, 0U, 0);
+    decoder->sequence_length = 0U; decoder->escape_pending = false;
+}
+
+void tuicon_input_init(TuiconInputDecoder *decoder) { if (decoder != NULL) memset(decoder, 0, sizeof(*decoder)); }
+
+void tuicon_input_feed(TuiconInputDecoder *decoder, const uint8_t *data, size_t length) {
+    size_t index;
+    if (decoder == NULL || data == NULL) return;
+    for (index = 0U; index < length; index++) {
+        uint8_t byte = data[index];
+        if (decoder->in_paste) {
+            static const uint8_t end[] = { 0x1bU, '[', '2', '0', '1', '~' };
+            if (decoder->sequence_length < TUICON_INPUT_SEQUENCE_CAPACITY - 1U) decoder->sequence[decoder->sequence_length++] = byte;
+            if (decoder->sequence_length >= sizeof(end) && memcmp(decoder->sequence + decoder->sequence_length - sizeof(end), end, sizeof(end)) == 0) {
+                size_t bytes = decoder->sequence_length - sizeof(end); size_t paste_index;
+                for (paste_index = 0U; paste_index < bytes; paste_index++) tuicon_input_key(decoder, TUICON_KEY_PASTE, decoder->sequence[paste_index], 0);
+                decoder->sequence_length = 0U; decoder->in_paste = false;
+            } else if (decoder->sequence_length == TUICON_INPUT_SEQUENCE_CAPACITY - 1U) {
+                size_t paste_index;
+                for (paste_index = 0U; paste_index < decoder->sequence_length; paste_index++) tuicon_input_key(decoder, TUICON_KEY_PASTE, decoder->sequence[paste_index], 0);
+                decoder->sequence_length = 0U;
+            }
+            continue;
+        }
+        if (decoder->sequence_length > 0U || byte == 0x1bU) {
+            if (decoder->sequence_length == TUICON_INPUT_SEQUENCE_CAPACITY - 1U) tuicon_input_flush_sequence(decoder);
+            decoder->sequence[decoder->sequence_length++] = byte; decoder->escape_pending = true;
+            if (tuicon_input_parse_sequence(decoder)) { decoder->sequence_length = 0U; decoder->escape_pending = false; }
+            else if (!tuicon_input_is_known_prefix(decoder)) tuicon_input_flush_sequence(decoder);
+            continue;
+        }
+        if (byte >= 0x20U && byte != 0x7fU) tuicon_input_key(decoder, TUICON_KEY_PRINTABLE, byte, 0);
+        else if (byte == '\r' || byte == '\n') tuicon_input_key(decoder, TUICON_KEY_ENTER, 0U, 0);
+        else if (byte == '\t') tuicon_input_key(decoder, TUICON_KEY_TAB, 0U, 0);
+        else if (byte == 0x7fU || byte == 0x08U) tuicon_input_key(decoder, TUICON_KEY_BACKSPACE, 0U, 0);
+        else if (byte > 0U && byte < 0x20U) tuicon_input_key(decoder, TUICON_KEY_CONTROL, 0U, (int)byte);
+        else tuicon_input_key(decoder, TUICON_KEY_UNKNOWN, byte, 0);
+    }
+}
+
+bool tuicon_input_next(TuiconInputDecoder *decoder, TuiconInputEvent *event) {
+    if (decoder == NULL || event == NULL || decoder->event_length == 0U) return false;
+    *event = decoder->events[decoder->event_head]; decoder->event_head = (decoder->event_head + 1U) % TUICON_INPUT_EVENT_CAPACITY; decoder->event_length--; return true;
+}
+
+void tuicon_input_timeout(TuiconInputDecoder *decoder) { if (decoder != NULL && decoder->escape_pending) tuicon_input_flush_sequence(decoder); }
