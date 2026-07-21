@@ -17,6 +17,7 @@ It is designed for the practical serial-terminal workflow: choose a port, config
 - Scrollable bounded receive history, live-follow mode, text wrapping, and a separate HEX dump view
 - Buffered HEX and batch sending: content is validated/queued only after confirmation
 - Optional capture logging in readable RX/TX HEX or length-framed raw-record format
+- Up to eight independent terminal tabs, each with its own connection, settings, buffers, and capture log
 - Safe rendering of serial bytes: incoming escape sequences are never executed by the local terminal
 
 ## Requirements
@@ -54,12 +55,13 @@ make sanitize
 
 ## Quick start
 
-1. Start TUICON from a terminal.
-2. Press `F2` to open **Ports**.
-3. Press `F5` to discover ports again if needed. The refresh item is shown only while Ports is open.
-4. Select a device with `Up`/`Down` and press `Enter`, or click it, to connect.
-5. Press `F3` to open **Serial Settings**. Select a row, then press `Enter` or click it to choose a value.
-6. Click the Terminal panel or use `Tab` to focus it, then type directly to the connected device.
+1. Start TUICON from a terminal. The first tab is named `Terminal 1`.
+2. Press `Ctrl+T` to create another independent terminal tab when needed.
+3. Press `F2` to open **Ports** for the active tab.
+4. Press `F5` to discover ports again if needed. The refresh item is shown only while Ports is open.
+5. Select a device with `Up`/`Down` and press `Enter`, or click it, to connect.
+6. Press `F3` to open **Serial Settings**. Select a row, then press `Enter` or click it to choose a value.
+7. Click the Terminal panel or use `Tab` to focus it, then type directly to the connected device.
 
 The lower status bar always reports connection state, active line configuration, RX/TX counts, and the latest status message. Connection state is written as text as well as indicated with color.
 
@@ -90,6 +92,10 @@ Every main mouse action has a keyboard path. `Tab` and `Shift+Tab` move through 
 | `F4` | Open/close buffered HEX mode |
 | `F5` | Refresh the port list while Ports is open |
 | `F6` | Open/close Capture Log |
+| `F7` | Rename the active terminal tab |
+| `F8` / `F9` | Previous / next terminal tab |
+| `Ctrl+T` | Create a new terminal tab (maximum 8) |
+| `Ctrl+W` | Close the active tab; asks for confirmation when connected |
 | `Ctrl+O` | Connect or disconnect the selected port |
 | `Ctrl+K` | Clear received terminal data |
 | `Ctrl+S` | Open/close Batch Send |
@@ -123,7 +129,7 @@ Press `F4` to switch to a 16-byte-per-row offset/HEX/ASCII dump and a buffered H
 
 ## Capture logging
 
-Press `F6` to configure capture logging. `Enter` starts or stops recording to `./tuicon-capture.log`, created with mode `0600` when possible.
+Press `F6` to configure capture logging for the active terminal tab. `Enter` starts or stops recording to `./tuicon-capture-tab-<id>.log`, created with mode `0600` when possible.
 
 Two formats are available:
 

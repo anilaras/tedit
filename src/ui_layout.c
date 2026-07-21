@@ -23,14 +23,15 @@ void tuicon_ui_calculate_layout(TuiconLayout *layout, int columns, int rows) {
     if (layout->too_small) return;
     content_height = rows - TUICON_TOP_ROWS - TUICON_BOTTOM_ROWS;
     layout->compact = columns < 60;
-    layout->top_ports = (TuiconRect){ 10, 0, TUICON_MENU_PORTS_WIDTH, 1 };
-    layout->top_settings = (TuiconRect){ 10 + TUICON_MENU_PORTS_WIDTH + 1, 0, TUICON_MENU_SETTINGS_WIDTH, 1 };
-    layout->top_hex = (TuiconRect){ layout->top_settings.x + TUICON_MENU_SETTINGS_WIDTH + 1, 0,
+    layout->top_ports = (TuiconRect){ 10, 1, TUICON_MENU_PORTS_WIDTH, 1 };
+    layout->top_settings = (TuiconRect){ 10 + TUICON_MENU_PORTS_WIDTH + 1, 1, TUICON_MENU_SETTINGS_WIDTH, 1 };
+    layout->top_hex = (TuiconRect){ layout->top_settings.x + TUICON_MENU_SETTINGS_WIDTH + 1, 1,
                                     TUICON_MENU_HEX_WIDTH, 1 };
-    layout->top_refresh = (TuiconRect){ layout->top_hex.x + TUICON_MENU_HEX_WIDTH + 1, 0,
+    layout->top_refresh = (TuiconRect){ layout->top_hex.x + TUICON_MENU_HEX_WIDTH + 1, 1,
                                         TUICON_MENU_REFRESH_WIDTH, 1 };
-    layout->top_log = (TuiconRect){ layout->top_refresh.x + TUICON_MENU_REFRESH_WIDTH + 1, 0,
+    layout->top_log = (TuiconRect){ layout->top_refresh.x + TUICON_MENU_REFRESH_WIDTH + 1, 1,
                                     TUICON_MENU_LOG_WIDTH, 1 };
+    layout->tab_bar = (TuiconRect){ 8, 0, columns - 8, 1 };
     layout->terminal = (TuiconRect){ 1, content_top, columns - 2, content_height };
     layout->status = (TuiconRect){ 0, rows - TUICON_BOTTOM_ROWS, columns, TUICON_BOTTOM_ROWS };
     layout->ports_popup = (TuiconRect){ columns / 8, rows / 6, columns / 3, rows * 2 / 3 };

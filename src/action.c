@@ -9,7 +9,8 @@ const char *tuicon_action_name(TuiconAction action) {
         "setting_select_previous", "setting_select_next", "setting_decrease", "setting_increase",
         "toggle_ports", "toggle_settings", "refresh_ports", "toggle_hex", "send_hex",
         "toggle_log_menu", "toggle_logging", "toggle_log_format", "open_setting_choices", "apply_setting_choice",
-        "open_custom_baud", "apply_custom_baud"
+        "open_custom_baud", "apply_custom_baud", "new_tab", "close_tab_request", "close_tab_confirm",
+        "close_tab_cancel", "switch_tab_previous", "switch_tab_next", "select_tab", "rename_tab", "apply_tab_rename"
     };
     if (action < ACTION_NONE || action >= ACTION_COUNT) return "invalid";
     return names[action];

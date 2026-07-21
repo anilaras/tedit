@@ -7,12 +7,34 @@ bool test_ui_layout(void);
 bool test_ui_layout(void) {
     TuiconLayout layout;
     TuiconUi ui;
+    TuiconRenderer renderer = { 0 };
+    TuiconSerial serial;
+    TuiconTabLabel tabs[] = { { "Terminal 1", false }, { "Device B", true }, { "Terminal 3", false } };
     TuiconInputEvent event = { 0 };
     tuicon_ui_calculate_layout(&layout, 120, 40); if (layout.too_small || layout.compact || layout.terminal.width <= 0 || !tuicon_ui_hit(&layout.terminal, layout.terminal.x, layout.terminal.y)) return false;
     tuicon_ui_calculate_layout(&layout, 50, 20); if (layout.too_small || !layout.compact || layout.terminal.width != 48) return false;
     tuicon_ui_calculate_layout(&layout, 31, 10); if (!layout.too_small) return false;
-    tuicon_ui_calculate_layout(&layout, 32, 10); if (layout.too_small || layout.terminal.width <= 0) return false;
+    tuicon_ui_calculate_layout(&layout, 32, 9); if (!layout.too_small) return false;
+    tuicon_ui_calculate_layout(&layout, 32, 10); if (layout.too_small || layout.terminal.width <= 0 || layout.tab_bar.y != 0) return false;
     tuicon_ui_init(&ui); ui.focus = TUICON_FOCUS_TERMINAL;
+    tuicon_serial_init(&serial);
+    if (!tuicon_renderer_resize(&renderer, 120, 40)) return false;
+    tuicon_ui_render(&ui, &renderer, &serial, tabs, sizeof(tabs) / sizeof(tabs[0]), 1U);
+    if (ui.layout.tabs[1].width <= 0 || ui.layout.terminal.y != 2) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
+    if (renderer.current[(size_t)ui.layout.tabs[1].y * 120U + (size_t)ui.layout.tabs[1].x + 3U].glyph != 'D' ||
+        renderer.current[(size_t)ui.layout.terminal.y * 120U + (size_t)ui.layout.terminal.x + 3U].glyph != 'D' ||
+        ui.layout.tab_new.width != 5 || renderer.current[(size_t)ui.layout.tab_new.y * 120U +
+                                                          (size_t)ui.layout.tab_new.x + 2U].glyph != '+') {
+        tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+    }
+    event.type = TUICON_INPUT_MOUSE; event.mouse_pressed = true;
+    event.mouse_x = ui.layout.tabs[1].x; event.mouse_y = ui.layout.tabs[1].y;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_SELECT_TAB || ui.tab_target != 1U) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
+    event.mouse_x = ui.layout.tabs[1].x + ui.layout.tabs[1].width - 2;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_CLOSE_TAB_REQUEST) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
+    event.mouse_x = ui.layout.tab_new.x + 2; event.mouse_y = ui.layout.tab_new.y;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_NEW_TAB) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
+    event = (TuiconInputEvent){ 0 };
     event.type = TUICON_INPUT_KEY; event.key = TUICON_KEY_PRINTABLE; event.byte = 'x';
     if (tuicon_ui_input_action(&ui, &event) != ACTION_TERMINAL_INPUT || ui.terminal_input_length != 1U || ui.terminal_input[0] != 'x') return false;
     event.key = TUICON_KEY_CONTROL; event.control = 19;
@@ -35,9 +57,24 @@ bool test_ui_layout(void) {
     if (tuicon_ui_input_action(&ui, &event) != ACTION_NONE) return false;
     ui.ports_open = true;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_REFRESH_PORTS) return false;
+    event.key = TUICON_KEY_F3;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_TOGGLE_SETTINGS) return false;
     ui.ports_open = false; ui.custom_baud_open = true; ui.custom_baud_length = 0U;
     event.key = TUICON_KEY_PRINTABLE; event.byte = '2';
     if (tuicon_ui_input_action(&ui, &event) != ACTION_NONE || ui.custom_baud_length != 1U) return false;
     event.key = TUICON_KEY_ENTER;
-    return tuicon_ui_input_action(&ui, &event) == ACTION_APPLY_CUSTOM_BAUD;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_APPLY_CUSTOM_BAUD) return false;
+    ui.custom_baud_open = false;
+    event.key = TUICON_KEY_F7;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_RENAME_TAB) return false;
+    event.key = TUICON_KEY_F8;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_SWITCH_TAB_PREVIOUS) return false;
+    event.key = TUICON_KEY_F9;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_SWITCH_TAB_NEXT) return false;
+    event.key = TUICON_KEY_CONTROL; event.control = 20;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_NEW_TAB) return false;
+    event.control = 23;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_CLOSE_TAB_REQUEST) return false;
+    tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial);
+    return true;
 }

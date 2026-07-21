@@ -9,12 +9,15 @@
 #include "tuicon/serial.h"
 
 typedef struct TuiconRect { int x; int y; int width; int height; } TuiconRect;
+enum { TUICON_UI_TAB_CAPACITY = 8, TUICON_TAB_TITLE_CAPACITY = 25 };
+typedef struct TuiconTabLabel { const char *title; bool connected; } TuiconTabLabel;
 typedef enum TuiconFocus { TUICON_FOCUS_PORTS, TUICON_FOCUS_TERMINAL, TUICON_FOCUS_CONNECTION,
                            TUICON_FOCUS_EDITOR, TUICON_FOCUS_SEND, TUICON_FOCUS_STATUS, TUICON_FOCUS_COUNT } TuiconFocus;
 typedef enum TuiconViewMode { TUICON_VIEW_ASCII, TUICON_VIEW_HEX, TUICON_VIEW_MIXED } TuiconViewMode;
 typedef struct TuiconLayout {
-    TuiconRect ports, terminal, connection, editor, send_button, status;
+    TuiconRect ports, terminal, connection, editor, send_button, status, tab_bar, tab_new;
     TuiconRect top_ports, top_settings, top_hex, top_refresh, top_log, ports_popup, settings_popup, settings_choice_popup, custom_baud_popup;
+    TuiconRect tabs[TUICON_UI_TAB_CAPACITY];
     bool compact;
     bool too_small;
 } TuiconLayout;
@@ -31,10 +34,13 @@ typedef struct TuiconUi {
     bool log_open;
     bool settings_choice_open;
     bool custom_baud_open;
+    bool rename_open;
+    bool close_confirm_open;
     bool wrap_text;
     unsigned setting_index;
     unsigned setting_choice;
     unsigned setting_choice_scroll;
+    unsigned tab_target;
     size_t selected_port;
     char ports[TUICON_SERIAL_PORT_CAPACITY][TUICON_SERIAL_PATH_CAPACITY];
     size_t port_count;
@@ -50,6 +56,8 @@ typedef struct TuiconUi {
     bool log_raw;
     char custom_baud[16];
     size_t custom_baud_length;
+    char rename[TUICON_TAB_TITLE_CAPACITY];
+    size_t rename_length;
     char status[160];
 } TuiconUi;
 
@@ -57,7 +65,8 @@ void tuicon_ui_init(TuiconUi *ui);
 void tuicon_ui_calculate_layout(TuiconLayout *layout, int columns, int rows);
 bool tuicon_ui_hit(const TuiconRect *rectangle, int x, int y);
 TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event);
-void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial *serial);
+void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial *serial,
+                      const TuiconTabLabel *tabs, size_t tab_count, size_t active_tab);
 void tuicon_ui_set_status(TuiconUi *ui, const char *message);
 
 #endif
