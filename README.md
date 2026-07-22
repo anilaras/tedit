@@ -97,9 +97,8 @@ Every main mouse action has a keyboard path. `Tab` and `Shift+Tab` move through 
 | `Ctrl+T` | Create a new terminal tab (maximum 8) |
 | `Ctrl+W` | Close the active tab; asks for confirmation when connected |
 | `Ctrl+O` | Connect or disconnect the selected port |
-| `Ctrl+K` | Clear received terminal data |
+| `Ctrl+K` / `Ctrl+L` | Clear received terminal data in the active tab |
 | `Ctrl+S` | Open/close Batch Send |
-| `Ctrl+L` | Focus the terminal panel |
 | `Ctrl+R` | Force a full redraw |
 | `Ctrl+Q` | Quit and restore the local terminal |
 | `PageUp` / `PageDown` / mouse wheel | Scroll received data |

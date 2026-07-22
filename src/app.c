@@ -319,7 +319,12 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     case ACTION_APPLY_SETTING_CHOICE: tuicon_app_apply_setting_choice(tab); if (!tab->ui.custom_baud_open) tab->ui.settings_choice_open = false; break;
     case ACTION_OPEN_CUSTOM_BAUD: tab->ui.custom_baud_open = !tab->ui.custom_baud_open; if (!tab->ui.custom_baud_open) tuicon_ui_set_status(&tab->ui, "Custom baud entry cancelled."); break;
     case ACTION_APPLY_CUSTOM_BAUD: tuicon_app_apply_custom_baud(tab); break;
-    case ACTION_CLEAR_VIEW: tuicon_buffer_clear(&tab->serial.rx); tuicon_ui_set_status(&tab->ui, "Terminal view cleared."); break;
+    case ACTION_CLEAR_VIEW:
+        tuicon_buffer_clear(&tab->serial.rx);
+        tab->ui.scroll_offset = 0U;
+        tab->ui.follow = true;
+        tuicon_ui_set_status(&tab->ui, "Terminal view cleared.");
+        break;
     case ACTION_SCROLL_UP:
         if (tab->serial.rx.length > tab->ui.scroll_offset) { size_t remaining = tab->serial.rx.length - tab->ui.scroll_offset; tab->ui.scroll_offset += remaining < TUICON_SCROLL_STEP_BYTES ? remaining : TUICON_SCROLL_STEP_BYTES; }
         tab->ui.follow = false; break;

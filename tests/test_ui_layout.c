@@ -19,12 +19,23 @@ bool test_ui_layout(void) {
     tuicon_ui_init(&ui); ui.focus = TUICON_FOCUS_TERMINAL;
     tuicon_serial_init(&serial);
     if (!tuicon_renderer_resize(&renderer, 120, 40)) return false;
+    {
+        static const uint8_t turkish[] = { 0xc5U, 0x9fU, 0xc4U, 0xb1U, 0xc4U, 0x9fU };
+        if (tuicon_buffer_write(&serial.rx, turkish, sizeof(turkish)) != sizeof(turkish)) {
+            tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+        }
+    }
     tuicon_ui_render(&ui, &renderer, &serial, tabs, sizeof(tabs) / sizeof(tabs[0]), 1U);
     if (ui.layout.tabs[1].width <= 0 || ui.layout.terminal.y != 2) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
     if (renderer.current[(size_t)ui.layout.tabs[1].y * 120U + (size_t)ui.layout.tabs[1].x + 3U].glyph != 'D' ||
         renderer.current[(size_t)ui.layout.terminal.y * 120U + (size_t)ui.layout.terminal.x + 3U].glyph != 'D' ||
         ui.layout.tab_new.width != 5 || renderer.current[(size_t)ui.layout.tab_new.y * 120U +
                                                           (size_t)ui.layout.tab_new.x + 2U].glyph != '+') {
+        tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+    }
+    if (renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 2)].glyph != 0x015fU ||
+        renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 3)].glyph != 0x0131U ||
+        renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 4)].glyph != 0x011fU) {
         tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
     event.type = TUICON_INPUT_MOUSE; event.mouse_pressed = true;
@@ -37,7 +48,9 @@ bool test_ui_layout(void) {
     event = (TuiconInputEvent){ 0 };
     event.type = TUICON_INPUT_KEY; event.key = TUICON_KEY_PRINTABLE; event.byte = 'x';
     if (tuicon_ui_input_action(&ui, &event) != ACTION_TERMINAL_INPUT || ui.terminal_input_length != 1U || ui.terminal_input[0] != 'x') return false;
-    event.key = TUICON_KEY_CONTROL; event.control = 19;
+    event.key = TUICON_KEY_CONTROL; event.control = 12;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_CLEAR_VIEW) return false;
+    event.control = 19;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_TOGGLE_BATCH_SEND) return false;
     ui.focus = TUICON_FOCUS_PORTS;
     event.key = TUICON_KEY_ENTER; event.control = 0;

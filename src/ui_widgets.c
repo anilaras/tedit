@@ -17,14 +17,55 @@ enum {
     TUICON_BOX_BOTTOM_LEFT = 0x2514U, TUICON_BOX_BOTTOM_RIGHT = 0x2518U
 };
 
+static bool tuicon_ui_utf8_continuation(uint8_t byte) {
+    return (byte & 0xc0U) == 0x80U;
+}
+
+/* Decodes only well-formed UTF-8. Invalid serial bytes remain visible as a
+ * dot, preserving the existing safe display behaviour for binary data. */
+static size_t tuicon_ui_utf8_decode(const uint8_t *text, size_t length, uint32_t *glyph) {
+    uint8_t first;
+    uint32_t value;
+    if (text == NULL || glyph == NULL || length == 0U) return 0U;
+    first = text[0];
+    if (first <= 0x7fU) {
+        *glyph = first >= 0x20U && first <= 0x7eU ? (uint32_t)first : (uint32_t)'.';
+        return 1U;
+    }
+    if (first >= 0xc2U && first <= 0xdfU && length >= 2U && tuicon_ui_utf8_continuation(text[1])) {
+        *glyph = ((uint32_t)(first & 0x1fU) << 6U) | (uint32_t)(text[1] & 0x3fU);
+        return 2U;
+    }
+    if (first >= 0xe0U && first <= 0xefU && length >= 3U && tuicon_ui_utf8_continuation(text[1]) &&
+        tuicon_ui_utf8_continuation(text[2])) {
+        value = ((uint32_t)(first & 0x0fU) << 12U) | ((uint32_t)(text[1] & 0x3fU) << 6U) |
+                (uint32_t)(text[2] & 0x3fU);
+        if (value >= 0x800U && (value < 0xd800U || value > 0xdfffU)) { *glyph = value; return 3U; }
+    }
+    if (first >= 0xf0U && first <= 0xf4U && length >= 4U && tuicon_ui_utf8_continuation(text[1]) &&
+        tuicon_ui_utf8_continuation(text[2]) && tuicon_ui_utf8_continuation(text[3])) {
+        value = ((uint32_t)(first & 0x07U) << 18U) | ((uint32_t)(text[1] & 0x3fU) << 12U) |
+                ((uint32_t)(text[2] & 0x3fU) << 6U) | (uint32_t)(text[3] & 0x3fU);
+        if (value >= 0x10000U && value <= 0x10ffffU) { *glyph = value; return 4U; }
+    }
+    *glyph = (uint32_t)'.';
+    return 1U;
+}
+
 static void tuicon_ui_text(TuiconRenderer *renderer, int x, int y, int limit, const char *text,
                            uint8_t foreground, uint8_t background, uint8_t attributes) {
-    size_t index;
+    const uint8_t *bytes = (const uint8_t *)text;
+    size_t index = 0U, length;
+    int column = 0;
     if (text == NULL || limit <= 0) return;
-    for (index = 0U; text[index] != '\0' && (int)index < limit; index++) {
-        uint8_t byte = (uint8_t)text[index];
-        uint32_t glyph = byte >= 0x20U && byte <= 0x7eU ? (uint32_t)byte : (uint32_t)'.';
-        tuicon_renderer_put(renderer, x + (int)index, y, glyph, foreground, background, attributes);
+    length = strlen(text);
+    while (index < length && column < limit) {
+        uint32_t glyph;
+        size_t consumed = tuicon_ui_utf8_decode(bytes + index, length - index, &glyph);
+        if (consumed == 0U) return;
+        tuicon_renderer_put(renderer, x + column, y, glyph, foreground, background, attributes);
+        index += consumed;
+        column++;
     }
 }
 
@@ -139,19 +180,25 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
         return;
     }
     x = rectangle.x + 2; y = rectangle.y + 2;
-    for (index = 0U; index < take && y < bottom; index++) {
+    for (index = 0U; index < take && y < bottom;) {
         uint8_t value = bytes[index];
-        if (value == '\r') { x = rectangle.x + 2; continue; }
-        if (value == '\n') { x = rectangle.x + 2; y++; continue; }
-        if (value == '\b' || value == 0x7fU) { if (x > rectangle.x + 2) x--; continue; }
+        uint32_t glyph;
+        size_t consumed;
+        if (value == '\r') { x = rectangle.x + 2; index++; continue; }
+        if (value == '\n') { x = rectangle.x + 2; y++; index++; continue; }
+        if (value == '\b' || value == 0x7fU) { if (x > rectangle.x + 2) x--; index++; continue; }
         if (value == '\t') {
             do { tuicon_renderer_put(renderer, x++, y, ' ', TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE); }
             while (x < right && (x - (rectangle.x + 2)) % 4 != 0);
             if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
+            index++;
             continue;
         }
-        tuicon_renderer_put(renderer, x, y, value >= 0x20U && value <= 0x7eU ? (uint32_t)value : (uint32_t)'.',
+        consumed = tuicon_ui_utf8_decode(bytes + index, take - index, &glyph);
+        if (consumed == 0U) return;
+        tuicon_renderer_put(renderer, x, y, glyph,
                             TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        index += consumed;
         x++;
         if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
         if (!wrap_text && x >= right) break;
@@ -409,7 +456,7 @@ TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event)
         switch (event->control) {
         case 17: return ACTION_QUIT;
         case 15: return ACTION_CONNECT_TOGGLE;
-        case 12: ui->focus = TUICON_FOCUS_TERMINAL; return ACTION_NONE;
+        case 12: return ACTION_CLEAR_VIEW;
         case 11: return ACTION_CLEAR_VIEW;
         case 19: return ACTION_TOGGLE_BATCH_SEND;
         case 20: return ACTION_NEW_TAB;
@@ -731,7 +778,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                        "F2 Ports | F3 Settings | F4 HEX | F5 refresh (Ports) | F6 Log | F7 name | F8/F9 tabs",
                        TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 5, modal.width - 4,
-                       "PageUp/PageDown or wheel scrolls. Ctrl+K clears. Ctrl+S sends a buffered command batch.", TUICON_COLOR_TEXT,
+                       "PageUp/PageDown or wheel scrolls. Ctrl+L clears. Ctrl+S sends a buffered command batch.", TUICON_COLOR_TEXT,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
     }
 }

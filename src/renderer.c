@@ -23,6 +23,7 @@ static bool tuicon_renderer_append_utf8(char *output, size_t *length, size_t cap
     if (glyph <= 0x7fU) { encoded[0] = (char)glyph; encoded_length = 1U; }
     else if (glyph <= 0x7ffU) { encoded[0] = (char)(0xc0U | (glyph >> 6U)); encoded[1] = (char)(0x80U | (glyph & 0x3fU)); encoded_length = 2U; }
     else if (glyph <= 0xffffU) { encoded[0] = (char)(0xe0U | (glyph >> 12U)); encoded[1] = (char)(0x80U | ((glyph >> 6U) & 0x3fU)); encoded[2] = (char)(0x80U | (glyph & 0x3fU)); encoded_length = 3U; }
+    else if (glyph <= 0x10ffffU) { encoded[0] = (char)(0xf0U | (glyph >> 18U)); encoded[1] = (char)(0x80U | ((glyph >> 12U) & 0x3fU)); encoded[2] = (char)(0x80U | ((glyph >> 6U) & 0x3fU)); encoded[3] = (char)(0x80U | (glyph & 0x3fU)); encoded_length = 4U; }
     else { encoded[0] = '?'; encoded_length = 1U; }
     if (*length > capacity || encoded_length > capacity - *length) return false;
     memcpy(output + *length, encoded, encoded_length); *length += encoded_length;
