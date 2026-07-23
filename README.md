@@ -46,6 +46,19 @@ make release
 ./build/release/tuicon
 ```
 
+Install the optimized release binary (the default destination is `/usr/local/bin`):
+
+```sh
+make install
+```
+
+Choose a different prefix or a package staging directory when needed:
+
+```sh
+make install PREFIX="$HOME/.local"
+make install DESTDIR=/path/to/package-root
+```
+
 Run the test suite and sanitizer build:
 
 ```sh
