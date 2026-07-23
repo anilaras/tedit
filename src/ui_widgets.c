@@ -195,7 +195,7 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
         if (value == '\n') { x = rectangle.x + 2; y++; index++; continue; }
         if (value == '\b' || value == 0x7fU) { if (x > rectangle.x + 2) x--; index++; continue; }
         if (value == '\t') {
-            do { tuicon_renderer_put(renderer, x++, y, ' ', TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE); }
+            do { tuicon_renderer_put(renderer, x++, y, ' ', TUICON_COLOR_DEFAULT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE); }
             while (x < right && (x - (rectangle.x + 2)) % 4 != 0);
             if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
             index++;
@@ -206,7 +206,7 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
         attributes = ui != NULL && ui->selection_active && start + index < ui->selection_end &&
                      start + index + consumed > ui->selection_start ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE;
         tuicon_renderer_put(renderer, x, y, glyph,
-                            TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, attributes);
+                            TUICON_COLOR_DEFAULT, TUICON_COLOR_PANEL_BG, attributes);
         index += consumed;
         x++;
         if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
@@ -219,12 +219,33 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
 }
 
 static uint32_t tuicon_ui_vt_color(uint32_t color, bool foreground) {
-    if (color == TUICON_VT_COLOR_DEFAULT) return foreground ? TUICON_COLOR_GREEN : TUICON_COLOR_PANEL_BG;
+    if (color == TUICON_VT_COLOR_DEFAULT) return foreground ? TUICON_COLOR_DEFAULT : TUICON_COLOR_PANEL_BG;
     return color;
 }
 
+static bool tuicon_ui_terminal_cell_selected(const TuiconUi *ui, TuiconRect rectangle,
+                                             int columns, int rows, int x, int y) {
+    int left = rectangle.x + 2;
+    int top = rectangle.y + 2;
+    int anchor_x, anchor_y, current_x, current_y;
+    size_t anchor, current, position;
+    if (ui == NULL || !ui->selection_active || (!ui->selection_dragging && !ui->selection_moved) ||
+        columns <= 0 || rows <= 0 || x < 0 || y < 0 || x >= columns || y >= rows) return false;
+    anchor_x = ui->selection_anchor_x - left; anchor_y = ui->selection_anchor_y - top;
+    current_x = ui->selection_mouse_x - left; current_y = ui->selection_mouse_y - top;
+    if (anchor_x < 0) anchor_x = 0; else if (anchor_x >= columns) anchor_x = columns - 1;
+    if (anchor_y < 0) anchor_y = 0; else if (anchor_y >= rows) anchor_y = rows - 1;
+    if (current_x < 0) current_x = 0; else if (current_x >= columns) current_x = columns - 1;
+    if (current_y < 0) current_y = 0; else if (current_y >= rows) current_y = rows - 1;
+    anchor = (size_t)anchor_y * (size_t)columns + (size_t)anchor_x;
+    current = (size_t)current_y * (size_t)columns + (size_t)current_x;
+    position = (size_t)y * (size_t)columns + (size_t)x;
+    if (anchor > current) { size_t temporary = anchor; anchor = current; current = temporary; }
+    return position >= anchor && position <= current;
+}
+
 static void tuicon_ui_terminal_view(TuiconRenderer *renderer, const TuiconTerminalEmulator *emulator,
-                                    TuiconRect rectangle, int *cursor_x, int *cursor_y) {
+                                    TuiconRect rectangle, const TuiconUi *ui, int *cursor_x, int *cursor_y) {
     int columns = rectangle.width - 4;
     int rows = rectangle.height - 3;
     int x, y;
@@ -237,9 +258,15 @@ static void tuicon_ui_terminal_view(TuiconRenderer *renderer, const TuiconTermin
         for (x = 0; x < columns; x++) {
             const TuiconVtCell *cell = tuicon_terminal_emulator_cell(emulator, x, y);
             if (cell != NULL) {
-                tuicon_renderer_put(renderer, rectangle.x + 2 + x, rectangle.y + 2 + y, cell->glyph,
+                uint32_t glyph = cell->glyph;
+                uint8_t attributes = cell->attributes;
+                if (tuicon_ui_terminal_cell_selected(ui, rectangle, columns, rows, x, y)) {
+                    if (glyph == 0U) glyph = ' ';
+                    attributes |= TUICON_ATTR_REVERSE;
+                }
+                tuicon_renderer_put(renderer, rectangle.x + 2 + x, rectangle.y + 2 + y, glyph,
                                     tuicon_ui_vt_color(cell->foreground, true),
-                                    tuicon_ui_vt_color(cell->background, false), cell->attributes);
+                                    tuicon_ui_vt_color(cell->background, false), attributes);
             }
         }
     }
@@ -559,6 +586,8 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
         } else if (tuicon_ui_hit(&ui->layout.terminal, event->mouse_x, event->mouse_y)) {
             ui->focus = TUICON_FOCUS_TERMINAL;
             if (!ui->hex_open) {
+                ui->selection_anchor_x = event->mouse_x;
+                ui->selection_anchor_y = event->mouse_y;
                 ui->selection_mouse_x = event->mouse_x;
                 ui->selection_mouse_y = event->mouse_y;
                 ui->selection_dragging = true;
@@ -585,10 +614,6 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
         if (event->key == TUICON_KEY_ESCAPE) return ACTION_CLOSE_TAB_CANCEL;
         if (event->key == TUICON_KEY_ENTER) return ACTION_CLOSE_TAB_CONFIRM;
         return ACTION_NONE;
-    }
-
-    if (ui->focus == TUICON_FOCUS_TERMINAL && event->key >= TUICON_KEY_F1 && event->key <= TUICON_KEY_F12) {
-        return tuicon_ui_terminal_event(ui, emulator, event);
     }
 
     /* Menu shortcuts stay available while a normal panel is open. */
@@ -798,7 +823,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                   ui->focus == TUICON_FOCUS_TERMINAL || ui->hex_open);
     if (ui->hex_open) tuicon_ui_hexdump(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset);
     else {
-        if (emulator != NULL) tuicon_ui_terminal_view(renderer, emulator, ui->layout.terminal, &cursor_x, &cursor_y);
+        if (emulator != NULL) tuicon_ui_terminal_view(renderer, emulator, ui->layout.terminal, ui, &cursor_x, &cursor_y);
         else tuicon_ui_text_view(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset, ui->wrap_text, ui,
                                  &cursor_x, &cursor_y);
         show_cursor = ui->focus == TUICON_FOCUS_TERMINAL;

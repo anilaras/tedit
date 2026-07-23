@@ -20,8 +20,8 @@ bool test_ui_layout(void) {
     tuicon_ui_calculate_layout(&layout, 31, 10); if (!layout.too_small) return false;
     tuicon_ui_calculate_layout(&layout, 32, 9); if (!layout.too_small) return false;
     tuicon_ui_calculate_layout(&layout, 32, 10); if (layout.too_small || layout.terminal.width <= 0 || layout.tab_bar.y != 0) return false;
-    tuicon_ui_init(&ui); ui.focus = TUICON_FOCUS_TERMINAL;
-    if (ui.cursor_style != TUICON_CURSOR_BLOCK) return false;
+    tuicon_ui_init(&ui);
+    if (ui.focus != TUICON_FOCUS_TERMINAL || ui.cursor_style != TUICON_CURSOR_BLOCK) return false;
     tuicon_serial_init(&serial);
     if (!tuicon_renderer_resize(&renderer, 120, 40)) return false;
     if (!tuicon_terminal_emulator_init(&emulator, 114, 33)) {
@@ -44,7 +44,7 @@ bool test_ui_layout(void) {
         (void)close(output_fd[0]);
         if (read_count <= 0) { tuicon_renderer_destroy(&cursor_renderer); tuicon_renderer_destroy(&renderer); return false; }
         output[(size_t)read_count] = '\0';
-        if (strstr(output, "\033[2;2H\033[4 q\033[?25h") == NULL) {
+        if (strstr(output, "\033[?25l") == NULL || strstr(output, " q\033[?25h") != NULL) {
             tuicon_renderer_destroy(&cursor_renderer); tuicon_renderer_destroy(&renderer); return false;
         }
     }
@@ -60,7 +60,8 @@ bool test_ui_layout(void) {
     if (!renderer.cursor_visible || renderer.cursor_style != TUICON_CURSOR_BLOCK) {
         tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
-    if (renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 5)].attributes != TUICON_ATTR_REVERSE) {
+    if (renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 5)].glyph != 0x2588U ||
+        renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 5)].foreground != 97U) {
         tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
     if (ui.layout.tabs[1].width <= 0 || ui.layout.terminal.y != 2) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
@@ -84,7 +85,16 @@ bool test_ui_layout(void) {
             tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
         }
     }
+    ui.selection_active = true; ui.selection_moved = true;
+    ui.selection_anchor_x = ui.layout.terminal.x + 2; ui.selection_anchor_y = ui.layout.terminal.y + 2;
+    ui.selection_mouse_x = ui.layout.terminal.x + 4; ui.selection_mouse_y = ui.layout.terminal.y + 2;
+    tuicon_ui_render(&ui, &renderer, &serial, &emulator, tabs, sizeof(tabs) / sizeof(tabs[0]), 1U);
+    if ((renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 2)].attributes & TUICON_ATTR_REVERSE) == 0U ||
+        (renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 4)].attributes & TUICON_ATTR_REVERSE) == 0U) {
+        tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+    }
     ui.selection_active = false;
+    ui.selection_moved = false;
     ui.hex_open = true; ui.hex_editor_length = 2U; ui.hex_editor[0] = '0'; ui.hex_editor[1] = '1'; ui.hex_editor[2] = '\0';
     ui.cursor_style = TUICON_CURSOR_UNDERLINE;
     tuicon_ui_render(&ui, &renderer, &serial, &emulator, tabs, sizeof(tabs) / sizeof(tabs[0]), 1U);
@@ -93,6 +103,10 @@ bool test_ui_layout(void) {
     }
     if ((renderer.current[(size_t)(ui.layout.terminal.y + ui.layout.terminal.height - 3) * 120U +
                           (size_t)(ui.layout.terminal.x + 2 + 5 + 2)].attributes & TUICON_ATTR_UNDERLINE) == 0U) {
+        tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+    }
+    if (renderer.current[(size_t)(ui.layout.terminal.y + ui.layout.terminal.height - 3) * 120U +
+                         (size_t)(ui.layout.terminal.x + 2 + 5 + 2)].glyph != '_') {
         tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
     ui.hex_open = false;
@@ -119,8 +133,12 @@ bool test_ui_layout(void) {
         ui.terminal_input_length != 3U || memcmp(ui.terminal_input, "\033OA", 3U) != 0) return false;
     emulator.application_cursor_keys = false;
     event.key = TUICON_KEY_F1;
+    if (tuicon_ui_input_action_for_terminal(&ui, &emulator, &event) != ACTION_SHOW_HELP) return false;
+    event.key = TUICON_KEY_F3;
+    if (tuicon_ui_input_action_for_terminal(&ui, &emulator, &event) != ACTION_TOGGLE_SETTINGS) return false;
+    event.key = TUICON_KEY_F10;
     if (tuicon_ui_input_action_for_terminal(&ui, &emulator, &event) != ACTION_TERMINAL_INPUT ||
-        ui.terminal_input_length != 3U || memcmp(ui.terminal_input, "\033OP", 3U) != 0) return false;
+        ui.terminal_input_length != 5U || memcmp(ui.terminal_input, "\033[21~", 5U) != 0) return false;
     event.key = TUICON_KEY_CONTROL; event.control = 12;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_CLEAR_VIEW) return false;
     event.control = 3;

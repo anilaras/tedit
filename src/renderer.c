@@ -116,9 +116,17 @@ void tuicon_renderer_set_cursor(TuiconRenderer *renderer, bool visible, int x, i
         renderer->cursor_y = y;
         index = (size_t)y * (size_t)renderer->columns + (size_t)x;
         cell = &renderer->current[index];
-        if (cell->glyph == 0U) cell->glyph = ' ';
-        if (style == TUICON_CURSOR_UNDERLINE) cell->attributes |= TUICON_ATTR_UNDERLINE;
-        else cell->attributes ^= TUICON_ATTR_REVERSE;
+        if (style == TUICON_CURSOR_UNDERLINE) {
+            if (cell->glyph == 0U || cell->glyph == ' ') cell->glyph = '_';
+            cell->attributes |= TUICON_ATTR_UNDERLINE;
+        } else {
+            if (cell->glyph == 0U || cell->glyph == ' ') {
+                cell->glyph = 0x2588U;
+                cell->foreground = 97U;
+            } else {
+                cell->attributes ^= TUICON_ATTR_REVERSE;
+            }
+        }
     }
     renderer->cursor_style = style == TUICON_CURSOR_UNDERLINE ? TUICON_CURSOR_UNDERLINE : TUICON_CURSOR_BLOCK;
 }
@@ -145,17 +153,7 @@ bool tuicon_renderer_present(TuiconRenderer *renderer, int output_fd) {
             }
         }
     }
-    if (!tuicon_renderer_append(output, &length, sizeof(output), "\033[0m")) return false;
-    if (renderer->cursor_visible) {
-        char cursor[48];
-        int formatted = snprintf(cursor, sizeof(cursor), "\033[%d;%dH\033[%d q\033[?25h",
-                                 renderer->cursor_y + 1, renderer->cursor_x + 1,
-                                 renderer->cursor_style == TUICON_CURSOR_UNDERLINE ? 4 : 2);
-        if (formatted < 0 || (size_t)formatted >= sizeof(cursor) ||
-            !tuicon_renderer_append(output, &length, sizeof(output), cursor)) return false;
-    } else if (!tuicon_renderer_append(output, &length, sizeof(output), "\033[?25l")) {
-        return false;
-    }
+    if (!tuicon_renderer_append(output, &length, sizeof(output), "\033[0m\033[?25l")) return false;
     while (length > 0U) { ssize_t written = write(output_fd, output, length); if (written > 0) { memmove(output, output + written, length - (size_t)written); length -= (size_t)written; } else if (written < 0 && errno == EINTR) continue; else return false; }
     memcpy(renderer->previous, renderer->current, renderer->cell_count * sizeof(TuiconCell)); renderer->force_full = false;
     return true;

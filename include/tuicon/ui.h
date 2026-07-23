@@ -60,6 +60,8 @@ typedef struct TuiconUi {
     size_t selection_end;
     size_t selection_anchor_start;
     size_t selection_anchor_end;
+    int selection_anchor_x;
+    int selection_anchor_y;
     int selection_mouse_x;
     int selection_mouse_y;
     bool selection_active;

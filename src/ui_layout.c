@@ -11,9 +11,9 @@ enum {
 
 void tuicon_ui_init(TuiconUi *ui) {
     if (ui == NULL) return;
-    memset(ui, 0, sizeof(*ui)); ui->focus = TUICON_FOCUS_PORTS; ui->view_mode = TUICON_VIEW_ASCII; ui->follow = true;
+    memset(ui, 0, sizeof(*ui)); ui->focus = TUICON_FOCUS_TERMINAL; ui->view_mode = TUICON_VIEW_ASCII; ui->follow = true;
     ui->wrap_text = true; ui->cursor_style = TUICON_CURSOR_BLOCK;
-    (void)snprintf(ui->status, sizeof(ui->status), "Ready. Select a port and use Ctrl+O.");
+    (void)snprintf(ui->status, sizeof(ui->status), "Ready. Press F2 to select a port.");
 }
 
 void tuicon_ui_calculate_layout(TuiconLayout *layout, int columns, int rows) {

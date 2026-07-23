@@ -112,7 +112,7 @@ Every main mouse action has a keyboard path. Drag in the normal terminal panel t
 
 | Control | Action |
 | --- | --- |
-| `F1` | Open/close Help (Terminal panel focused değilken) |
+| `F1` | Open/close Help |
 | `F2` | Open/close Ports |
 | `F3` | Open/close Serial Settings |
 | `F4` | Open/close buffered HEX mode |
@@ -138,12 +138,12 @@ When the normal Terminal panel has focus, TUICON forwards printable input and te
 - `Backspace` sends `DEL`
 - `Delete` sends `CSI 3 ~`
 - Arrow keys, `Home`, and `End` follow the peer's normal or application-cursor mode
-- `Insert`, `Delete`, `PageUp`, `PageDown`, and `F1`–`F12` are encoded as xterm-compatible sequences
+- `Insert`, `Delete`, `PageUp`, `PageDown`, `F10`, `F11`, and `F12` are encoded as xterm-compatible sequences
 - Shift, Alt, and Ctrl modifiers on cursor, navigation, and function keys use xterm CSI modifier encoding
 - `Escape`, `Tab`, control keys, and pasted bytes are forwarded safely
 
-Terminal panel focused iken `F1`–`F12` de seri cihaza iletilir. Yardım, port, ayar ve diğer
-arayüz işlevleri için önce başka bir panele odaklanın veya fareyi kullanın.
+`F1`–`F9`, Terminal panel odaktayken de TUICON arayüz kısayollarıdır; Help, Ports, Settings,
+HEX, Log, terminal adı ve sekme işlemlerini açarlar.
 
 ## Sending data
 
