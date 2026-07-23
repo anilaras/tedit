@@ -2,15 +2,28 @@
 #define TUICON_APP_H
 
 #include <stdbool.h>
+#include <stdio.h>
 #include "tuicon/input.h"
 #include "tuicon/renderer.h"
 #include "tuicon/serial.h"
 #include "tuicon/terminal.h"
+#include "tuicon/terminal_emulator.h"
 #include "tuicon/ui.h"
 
 enum { TUICON_TAB_CAPACITY = TUICON_UI_TAB_CAPACITY };
+enum { TUICON_APP_ERROR_CAPACITY = 160 };
+
+typedef struct TuiconAppOptions {
+    TuiconSerialConfig serial_config;
+    TuiconCursorStyle cursor_style;
+    char device[TUICON_SERIAL_PATH_CAPACITY];
+    bool connect_on_start;
+    bool show_help;
+    bool show_version;
+} TuiconAppOptions;
 typedef struct TuiconTab {
     TuiconSerial serial;
+    TuiconTerminalEmulator emulator;
     TuiconUi ui;
     int log_fd;
     unsigned id;
@@ -31,6 +44,9 @@ typedef struct TuiconApp {
     bool needs_redraw;
 } TuiconApp;
 
-int tuicon_app_run(void);
+bool tuicon_app_parse_options(int argc, const char *const argv[], TuiconAppOptions *options,
+                              char *error, size_t error_capacity);
+void tuicon_app_print_usage(const char *program, FILE *stream);
+int tuicon_app_run(const TuiconAppOptions *options);
 
 #endif

@@ -7,9 +7,13 @@
 #include "tuicon/input.h"
 #include "tuicon/renderer.h"
 #include "tuicon/serial.h"
+#include "tuicon/terminal_emulator.h"
 
 typedef struct TuiconRect { int x; int y; int width; int height; } TuiconRect;
-enum { TUICON_UI_TAB_CAPACITY = 8, TUICON_TAB_TITLE_CAPACITY = 25, TUICON_UI_CLIPBOARD_CAPACITY = 4096 };
+enum {
+    TUICON_UI_TAB_CAPACITY = 8, TUICON_TAB_TITLE_CAPACITY = 25, TUICON_UI_CLIPBOARD_CAPACITY = 4096,
+    TUICON_UI_SETTING_COUNT = 8
+};
 typedef struct TuiconTabLabel { const char *title; bool connected; } TuiconTabLabel;
 typedef enum TuiconFocus { TUICON_FOCUS_PORTS, TUICON_FOCUS_TERMINAL, TUICON_FOCUS_CONNECTION,
                            TUICON_FOCUS_EDITOR, TUICON_FOCUS_SEND, TUICON_FOCUS_STATUS, TUICON_FOCUS_COUNT } TuiconFocus;
@@ -37,6 +41,7 @@ typedef struct TuiconUi {
     bool rename_open;
     bool close_confirm_open;
     bool wrap_text;
+    TuiconCursorStyle cursor_style;
     unsigned setting_index;
     unsigned setting_choice;
     unsigned setting_choice_scroll;
@@ -76,9 +81,12 @@ void tuicon_ui_init(TuiconUi *ui);
 void tuicon_ui_calculate_layout(TuiconLayout *layout, int columns, int rows);
 bool tuicon_ui_hit(const TuiconRect *rectangle, int x, int y);
 TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event);
+TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTerminalEmulator *emulator,
+                                                 const TuiconInputEvent *event);
 bool tuicon_ui_terminal_selection_range(const TuiconUi *ui, const TuiconBuffer *buffer, int x, int y,
                                         size_t *start, size_t *end);
 void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial *serial,
+                      const TuiconTerminalEmulator *emulator,
                       const TuiconTabLabel *tabs, size_t tab_count, size_t active_tab);
 void tuicon_ui_set_status(TuiconUi *ui, const char *message);
 

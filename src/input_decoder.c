@@ -2,6 +2,7 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <limits.h>
 
 static void tuicon_input_push(TuiconInputDecoder *decoder, TuiconInputEvent event) {
     size_t index;
@@ -15,6 +16,13 @@ static void tuicon_input_key(TuiconInputDecoder *decoder, TuiconKey key, uint8_t
     TuiconInputEvent event;
     memset(&event, 0, sizeof(event));
     event.type = TUICON_INPUT_KEY; event.key = key; event.byte = byte; event.control = control;
+    tuicon_input_push(decoder, event);
+}
+
+static void tuicon_input_key_with_modifiers(TuiconInputDecoder *decoder, TuiconKey key, unsigned modifiers) {
+    TuiconInputEvent event;
+    memset(&event, 0, sizeof(event));
+    event.type = TUICON_INPUT_KEY; event.key = key; event.modifiers = modifiers;
     tuicon_input_push(decoder, event);
 }
 
@@ -45,7 +53,76 @@ static void tuicon_input_mouse(TuiconInputDecoder *decoder) {
     tuicon_input_push(decoder, event);
 }
 
+static unsigned tuicon_input_modifiers(unsigned value) {
+    unsigned encoded = value > 0U ? value - 1U : 0U;
+    unsigned modifiers = TUICON_MODIFIER_NONE;
+    if ((encoded & 1U) != 0U) modifiers |= TUICON_MODIFIER_SHIFT;
+    if ((encoded & 2U) != 0U) modifiers |= TUICON_MODIFIER_ALT;
+    if ((encoded & 4U) != 0U) modifiers |= TUICON_MODIFIER_CTRL;
+    return modifiers;
+}
+
+static TuiconKey tuicon_input_tilde_key(unsigned parameter) {
+    switch (parameter) {
+    case 2U: return TUICON_KEY_INSERT;
+    case 3U: return TUICON_KEY_DELETE;
+    case 5U: return TUICON_KEY_PAGE_UP;
+    case 6U: return TUICON_KEY_PAGE_DOWN;
+    case 11U: return TUICON_KEY_F1;
+    case 12U: return TUICON_KEY_F2;
+    case 13U: return TUICON_KEY_F3;
+    case 14U: return TUICON_KEY_F4;
+    case 15U: return TUICON_KEY_F5;
+    case 17U: return TUICON_KEY_F6;
+    case 18U: return TUICON_KEY_F7;
+    case 19U: return TUICON_KEY_F8;
+    case 20U: return TUICON_KEY_F9;
+    case 21U: return TUICON_KEY_F10;
+    case 23U: return TUICON_KEY_F11;
+    case 24U: return TUICON_KEY_F12;
+    default: return TUICON_KEY_UNKNOWN;
+    }
+}
+
+static bool tuicon_input_csi_key(TuiconInputDecoder *decoder) {
+    unsigned parameters[2] = { 0U, 0U };
+    size_t index = 2U, parameter_count = 1U;
+    uint8_t final;
+    TuiconKey key = TUICON_KEY_UNKNOWN;
+    if (decoder == NULL || decoder->sequence_length < 4U || decoder->sequence[0] != 0x1bU ||
+        decoder->sequence[1] != '[') return false;
+    final = decoder->sequence[decoder->sequence_length - 1U];
+    if (final < 0x40U || final > 0x7eU) return false;
+    while (index + 1U < decoder->sequence_length) {
+        uint8_t byte = decoder->sequence[index++];
+        if (byte >= '0' && byte <= '9') {
+            if (parameters[parameter_count - 1U] > (UINT_MAX - (unsigned)(byte - '0')) / 10U) return false;
+            parameters[parameter_count - 1U] = parameters[parameter_count - 1U] * 10U + (unsigned)(byte - '0');
+        } else if (byte == ';' && parameter_count < sizeof(parameters) / sizeof(parameters[0])) parameter_count++;
+        else return false;
+    }
+    switch (final) {
+    case 'A': key = TUICON_KEY_UP; break;
+    case 'B': key = TUICON_KEY_DOWN; break;
+    case 'C': key = TUICON_KEY_RIGHT; break;
+    case 'D': key = TUICON_KEY_LEFT; break;
+    case 'H': key = TUICON_KEY_HOME; break;
+    case 'F': key = TUICON_KEY_END; break;
+    case 'P': key = TUICON_KEY_F1; break;
+    case 'Q': key = TUICON_KEY_F2; break;
+    case 'R': key = TUICON_KEY_F3; break;
+    case 'S': key = TUICON_KEY_F4; break;
+    case '~': key = tuicon_input_tilde_key(parameters[0]); break;
+    default: return false;
+    }
+    if (key == TUICON_KEY_UNKNOWN) return false;
+    tuicon_input_key_with_modifiers(decoder, key,
+                                    parameter_count > 1U ? tuicon_input_modifiers(parameters[1]) : TUICON_MODIFIER_NONE);
+    return true;
+}
+
 static bool tuicon_input_parse_sequence(TuiconInputDecoder *decoder) {
+    if (tuicon_input_csi_key(decoder)) return true;
     if (tuicon_input_sequence_is(decoder, "\033[A")) { tuicon_input_key(decoder, TUICON_KEY_UP, 0U, 0); return true; }
     if (tuicon_input_sequence_is(decoder, "\033[B")) { tuicon_input_key(decoder, TUICON_KEY_DOWN, 0U, 0); return true; }
     if (tuicon_input_sequence_is(decoder, "\033[C")) { tuicon_input_key(decoder, TUICON_KEY_RIGHT, 0U, 0); return true; }
@@ -76,7 +153,7 @@ static bool tuicon_input_parse_sequence(TuiconInputDecoder *decoder) {
 static bool tuicon_input_is_known_prefix(const TuiconInputDecoder *decoder) {
     static const char *const sequences[] = { "\033[A", "\033[B", "\033[C", "\033[D", "\033[H", "\033[F", "\033OH", "\033OF", "\033[3~", "\033[5~", "\033[6~", "\033[Z", "\033OP", "\033OQ", "\033OR", "\033OS", "\033[11~", "\033[12~", "\033[13~", "\033[14~", "\033[15~", "\033[17~", "\033[18~", "\033[19~", "\033[20~", "\033[[A", "\033[[B", "\033[[C", "\033[[D", "\033[[E", "\033[200~" };
     size_t index;
-    if (decoder->sequence_length >= 3U && decoder->sequence[0] == 0x1bU && decoder->sequence[1] == '[' && decoder->sequence[2] == '<') return true;
+    if (decoder->sequence_length >= 2U && decoder->sequence[0] == 0x1bU && decoder->sequence[1] == '[') return true;
     for (index = 0U; index < sizeof(sequences) / sizeof(sequences[0]); index++) if (tuicon_input_sequence_prefix(decoder, sequences[index])) return true;
     return false;
 }

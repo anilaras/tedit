@@ -13,6 +13,9 @@ bool test_input_decoder(void) {
     if (!next_key(&decoder, TUICON_KEY_PRINTABLE) || !next_key(&decoder, TUICON_KEY_UP) || !next_key(&decoder, TUICON_KEY_F1) || !next_key(&decoder, TUICON_KEY_SHIFT_TAB)) return false;
     tuicon_input_feed(&decoder, (const uint8_t *)"\033OQ\033OR\033OS\033[15~\033[17~\033[18~\033[19~\033[20~\033[3~", strlen("\033OQ\033OR\033OS\033[15~\033[17~\033[18~\033[19~\033[20~\033[3~"));
     if (!next_key(&decoder, TUICON_KEY_F2) || !next_key(&decoder, TUICON_KEY_F3) || !next_key(&decoder, TUICON_KEY_F4) || !next_key(&decoder, TUICON_KEY_F5) || !next_key(&decoder, TUICON_KEY_F6) || !next_key(&decoder, TUICON_KEY_F7) || !next_key(&decoder, TUICON_KEY_F8) || !next_key(&decoder, TUICON_KEY_F9) || !next_key(&decoder, TUICON_KEY_DELETE)) return false;
+    tuicon_input_feed(&decoder, (const uint8_t *)"\033[1;5A\033[24~", strlen("\033[1;5A\033[24~"));
+    if (!tuicon_input_next(&decoder, &event) || event.key != TUICON_KEY_UP || event.modifiers != TUICON_MODIFIER_CTRL ||
+        !next_key(&decoder, TUICON_KEY_F12)) return false;
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[", 2U);
     tuicon_input_feed(&decoder, (const uint8_t *)"[B", 2U);
     if (!next_key(&decoder, TUICON_KEY_F2)) return false;

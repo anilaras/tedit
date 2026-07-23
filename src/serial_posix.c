@@ -185,10 +185,16 @@ failure:
     return false;
 }
 
-bool tuicon_serial_read_available(TuiconSerial *serial, char *error, size_t error_capacity) {
+bool tuicon_serial_read_available(TuiconSerial *serial, TuiconSerialReceiveCallback received, void *context,
+                                  char *error, size_t error_capacity) {
     uint8_t data[4096];
     if (serial == NULL || serial->fd < 0) return false;
-    for (;;) { ssize_t count = read(serial->fd, data, sizeof(data)); if (count > 0) { size_t accepted = tuicon_buffer_write(&serial->rx, data, (size_t)count); serial->rx_total += accepted; continue; }
+    for (;;) { ssize_t count = read(serial->fd, data, sizeof(data)); if (count > 0) {
+            (void)tuicon_buffer_write(&serial->rx, data, (size_t)count);
+            serial->rx_total += (size_t)count;
+            if (received != NULL) received(context, data, (size_t)count);
+            continue;
+        }
         /* With VMIN=0 a POSIX tty may report an empty non-blocking read as zero. Poll HUP/ERR handles removal. */
         if (count == 0) return true;
         if (errno == EINTR) continue;

@@ -18,7 +18,7 @@ It is designed for the practical serial-terminal workflow: choose a port, config
 - Buffered HEX and batch sending: content is validated/queued only after confirmation
 - Optional capture logging in readable RX/TX HEX or length-framed raw-record format
 - Up to eight independent terminal tabs, each with its own connection, settings, buffers, and capture log
-- Safe rendering of serial bytes: incoming escape sequences are never executed by the local terminal
+- Safe VT/xterm-style emulation: serial escape sequences are interpreted only in TUICON's internal screen model
 
 ## Requirements
 
@@ -66,6 +66,18 @@ make test
 make sanitize
 ```
 
+## Command-line use
+
+Open a serial device and apply its line settings immediately:
+
+```sh
+tuicon --device /dev/ttyUSB0 --baud 115200 --data-bits 8 --stop-bits 1 \
+  --parity none --flow none --dtr off --rts off
+```
+
+The device may also be the final positional argument. `--cursor block` and `--cursor underline`
+select the visible input-cursor style. Run `tuicon --help` for the complete option list.
+
 ## Quick start
 
 1. Start TUICON from a terminal. The first tab is named `Terminal 1`.
@@ -90,6 +102,7 @@ The Serial Settings panel supports these options:
 - Flow control: none, software (XON/XOFF), or hardware (RTS/CTS)
 - Independent DTR and RTS combinations
 - Text wrapping for the normal terminal view
+- Input cursor: block or underline (select from **Serial Settings**)
 
 On Linux, custom baud rates use the kernel `termios2` interface and accept values from 1 to 4000000. A device or driver can still reject an unsupported speed; TUICON reports that failure in the status bar. On non-Linux POSIX systems, only platform-supported standard rates are available.
 
@@ -99,7 +112,7 @@ Every main mouse action has a keyboard path. Drag in the normal terminal panel t
 
 | Control | Action |
 | --- | --- |
-| `F1` | Open/close Help |
+| `F1` | Open/close Help (Terminal panel focused değilken) |
 | `F2` | Open/close Ports |
 | `F3` | Open/close Serial Settings |
 | `F4` | Open/close buffered HEX mode |
@@ -119,13 +132,18 @@ Every main mouse action has a keyboard path. Drag in the normal terminal panel t
 | `PageUp` / `PageDown` / mouse wheel | Scroll received data |
 | `End` | Return to live-follow mode |
 
-When the normal Terminal panel has focus, TUICON forwards printable input and common terminal keys to the serial peer:
+When the normal Terminal panel has focus, TUICON forwards printable input and terminal keys to the serial peer:
 
 - `Enter` sends carriage return (`CR`)
 - `Backspace` sends `DEL`
 - `Delete` sends `CSI 3 ~`
-- Arrow keys, `Home`, and `End` send standard CSI sequences
+- Arrow keys, `Home`, and `End` follow the peer's normal or application-cursor mode
+- `Insert`, `Delete`, `PageUp`, `PageDown`, and `F1`–`F12` are encoded as xterm-compatible sequences
+- Shift, Alt, and Ctrl modifiers on cursor, navigation, and function keys use xterm CSI modifier encoding
 - `Escape`, `Tab`, control keys, and pasted bytes are forwarded safely
+
+Terminal panel focused iken `F1`–`F12` de seri cihaza iletilir. Yardım, port, ayar ve diğer
+arayüz işlevleri için önce başka bir panele odaklanın veya fareyi kullanın.
 
 ## Sending data
 
@@ -159,7 +177,7 @@ Do not run TUICON as root merely to open a serial device. Configure normal user 
 ## Safety and design notes
 
 - TUICON does not spawn a shell, change device permissions, or require elevated privileges.
-- Serial data is held in bounded buffers and rendered as safe printable text or HEX; terminal control sequences from a device cannot control your local terminal.
+- Serial data is held in bounded buffers. VT/xterm control sequences are parsed in a bounded internal screen model and can never control the local terminal or its clipboard.
 - The application uses non-blocking serial I/O and restores the local terminal, mouse mode, cursor, and alternate screen on exit.
 - The receive history is bounded. It is intended for live sessions and recent scrollback, not long-term archival; use Capture Log when a full record is needed.
 
@@ -167,7 +185,7 @@ Do not run TUICON as root merely to open a serial device. Configure normal user 
 
 - Port discovery is limited to `/dev/ttyUSB*`, `/dev/ttyACM*`, and `/dev/ttyS*`; manual path entry is not yet available.
 - Configuration is not persisted between launches and automatic reconnect is not implemented.
-- The renderer handles ASCII safely but does not provide full Unicode character-width handling.
+- Unicode combining-character and full grapheme-cluster width handling are not complete yet; unsupported terminal protocols remain safely ignored rather than forwarded to the local terminal.
 - Hardware flow control and modem-line support depend on the OS, USB/serial driver, and device.
 
 ## License

@@ -11,8 +11,11 @@ typedef enum TuiconKey {
     TUICON_KEY_DOWN, TUICON_KEY_LEFT, TUICON_KEY_RIGHT, TUICON_KEY_HOME,
     TUICON_KEY_END, TUICON_KEY_PAGE_UP, TUICON_KEY_PAGE_DOWN, TUICON_KEY_DELETE, TUICON_KEY_F1, TUICON_KEY_F2,
     TUICON_KEY_F3, TUICON_KEY_F4, TUICON_KEY_F5, TUICON_KEY_F6, TUICON_KEY_F7, TUICON_KEY_F8, TUICON_KEY_F9,
+    TUICON_KEY_F10, TUICON_KEY_F11, TUICON_KEY_F12, TUICON_KEY_INSERT,
     TUICON_KEY_CONTROL, TUICON_KEY_PASTE, TUICON_KEY_UNKNOWN
 } TuiconKey;
+
+enum { TUICON_MODIFIER_NONE = 0, TUICON_MODIFIER_SHIFT = 1, TUICON_MODIFIER_ALT = 2, TUICON_MODIFIER_CTRL = 4 };
 
 typedef enum TuiconInputType { TUICON_INPUT_KEY, TUICON_INPUT_MOUSE } TuiconInputType;
 typedef struct TuiconInputEvent {
@@ -20,6 +23,7 @@ typedef struct TuiconInputEvent {
     TuiconKey key;
     uint8_t byte;
     int control;
+    unsigned modifiers;
     int mouse_x;
     int mouse_y;
     int mouse_button;

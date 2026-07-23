@@ -28,6 +28,8 @@ typedef struct TuiconSerial {
     size_t tx_total;
 } TuiconSerial;
 
+typedef void (*TuiconSerialReceiveCallback)(void *context, const uint8_t *data, size_t length);
+
 void tuicon_serial_config_default(TuiconSerialConfig *config);
 bool tuicon_serial_config_valid(const TuiconSerialConfig *config);
 void tuicon_serial_init(TuiconSerial *serial);
@@ -38,7 +40,8 @@ bool tuicon_serial_open(TuiconSerial *serial, const char *path, const TuiconSeri
 bool tuicon_serial_reconfigure(TuiconSerial *serial, const TuiconSerialConfig *config,
                                char *error, size_t error_capacity);
 void tuicon_serial_close(TuiconSerial *serial);
-bool tuicon_serial_read_available(TuiconSerial *serial, char *error, size_t error_capacity);
+bool tuicon_serial_read_available(TuiconSerial *serial, TuiconSerialReceiveCallback received, void *context,
+                                  char *error, size_t error_capacity);
 bool tuicon_serial_queue(TuiconSerial *serial, const uint8_t *data, size_t length);
 bool tuicon_serial_flush(TuiconSerial *serial, char *error, size_t error_capacity);
 size_t tuicon_serial_discover(char paths[][TUICON_SERIAL_PATH_CAPACITY], size_t capacity);

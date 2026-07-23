@@ -13,6 +13,19 @@ static TuiconTab *tuicon_app_active_tab(TuiconApp *app) {
     return app != NULL && app->active_tab < app->tab_count ? &app->tabs[app->active_tab] : NULL;
 }
 
+static bool tuicon_app_resize_emulators(TuiconApp *app) {
+    int columns, rows;
+    size_t index;
+    if (app == NULL) return false;
+    columns = app->terminal.columns - 6;
+    rows = app->terminal.rows - 7;
+    if (columns <= 0 || rows <= 0) return false;
+    for (index = 0U; index < app->tab_count; index++) {
+        if (!tuicon_terminal_emulator_resize(&app->tabs[index].emulator, columns, rows)) return false;
+    }
+    return true;
+}
+
 static void tuicon_app_copy_ports_to_tab(const TuiconApp *app, TuiconTab *tab) {
     char selected[TUICON_SERIAL_PATH_CAPACITY];
     size_t index;
@@ -36,6 +49,11 @@ static bool tuicon_app_tab_init(TuiconApp *app, TuiconTab *tab, unsigned id) {
     result = snprintf(tab->title, sizeof(tab->title), "Terminal %u", id);
     if (result < 0 || (size_t)result >= sizeof(tab->title)) return false;
     tuicon_ui_init(&tab->ui); tuicon_serial_init(&tab->serial);
+    if (!tuicon_terminal_emulator_init(&tab->emulator, app->terminal.columns > 6 ? app->terminal.columns - 6 : 80,
+                                       app->terminal.rows > 7 ? app->terminal.rows - 7 : 24)) {
+        tuicon_serial_destroy(&tab->serial);
+        return false;
+    }
     tuicon_app_copy_ports_to_tab(app, tab);
     return true;
 }
@@ -45,6 +63,7 @@ static void tuicon_app_tab_destroy(TuiconTab *tab) {
     if (tab->log_fd >= 0) (void)close(tab->log_fd);
     tab->log_fd = -1; tab->ui.logging_enabled = false;
     tuicon_serial_destroy(&tab->serial);
+    tuicon_terminal_emulator_destroy(&tab->emulator);
     memset(tab, 0, sizeof(*tab));
 }
 
@@ -93,6 +112,13 @@ static void tuicon_app_log_bytes(TuiconTab *tab, const char *direction, const ui
     (void)tuicon_app_log_write_all(tab->log_fd, (const uint8_t *)line, used);
 }
 
+static void tuicon_app_receive_serial(void *context, const uint8_t *data, size_t length) {
+    TuiconTab *tab = context;
+    if (tab == NULL || data == NULL || length == 0U) return;
+    tuicon_terminal_emulator_feed(&tab->emulator, data, length);
+    tuicon_app_log_bytes(tab, "RX", data, length);
+}
+
 static bool tuicon_app_log_open(TuiconTab *tab) {
     char filename[64];
     int result, fd;
@@ -124,6 +150,12 @@ static void tuicon_app_apply_settings(TuiconTab *tab, int direction) {
     if (tab->ui.setting_index == 6U) {
         (void)direction; tab->ui.wrap_text = !tab->ui.wrap_text;
         tuicon_ui_set_status(&tab->ui, tab->ui.wrap_text ? "Text wrap enabled." : "Text wrap disabled.");
+        return;
+    }
+    if (tab->ui.setting_index == 7U) {
+        (void)direction;
+        tab->ui.cursor_style = tab->ui.cursor_style == TUICON_CURSOR_BLOCK ? TUICON_CURSOR_UNDERLINE : TUICON_CURSOR_BLOCK;
+        tuicon_ui_set_status(&tab->ui, tab->ui.cursor_style == TUICON_CURSOR_UNDERLINE ? "Input cursor: underline." : "Input cursor: block.");
         return;
     }
     switch (tab->ui.setting_index) {
@@ -158,6 +190,7 @@ static unsigned tuicon_app_current_setting_choice(const TuiconTab *tab) {
     case 4U: return (unsigned)tab->serial.config.flow_control;
     case 5U: return (tab->serial.config.dtr ? 1U : 0U) | (tab->serial.config.rts ? 2U : 0U);
     case 6U: return tab->ui.wrap_text ? 0U : 1U;
+    case 7U: return tab->ui.cursor_style == TUICON_CURSOR_UNDERLINE ? 1U : 0U;
     default: return 0U;
     }
 }
@@ -182,6 +215,10 @@ static void tuicon_app_apply_setting_choice(TuiconTab *tab) {
     case 4U: candidate.flow_control = (TuiconFlowControl)(tab->ui.setting_choice % 3U); break;
     case 5U: candidate.dtr = (tab->ui.setting_choice & 1U) != 0U; candidate.rts = (tab->ui.setting_choice & 2U) != 0U; break;
     case 6U: tab->ui.wrap_text = tab->ui.setting_choice == 0U; tuicon_ui_set_status(&tab->ui, tab->ui.wrap_text ? "Text wrap enabled." : "Text wrap disabled."); return;
+    case 7U:
+        tab->ui.cursor_style = tab->ui.setting_choice == 1U ? TUICON_CURSOR_UNDERLINE : TUICON_CURSOR_BLOCK;
+        tuicon_ui_set_status(&tab->ui, tab->ui.cursor_style == TUICON_CURSOR_UNDERLINE ? "Input cursor: underline." : "Input cursor: block.");
+        return;
     default: return;
     }
     tuicon_app_apply_config(tab, &candidate);
@@ -314,6 +351,8 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
             tab->ui.follow = true;
             tab->ui.selection_active = false;
             tab->ui.selection_dragging = false;
+            tab->ui.ports_open = false;
+            tab->ui.focus = TUICON_FOCUS_TERMINAL;
             tuicon_ui_set_status(&tab->ui, "Connected.");
         }
         else tuicon_ui_set_status(&tab->ui, error);
@@ -378,8 +417,8 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         else tuicon_ui_set_status(&tab->ui, "Cannot open capture log.");
         break;
     case ACTION_TOGGLE_LOG_FORMAT: tab->ui.log_raw = !tab->ui.log_raw; tuicon_ui_set_status(&tab->ui, tab->ui.log_raw ? "Log format: raw marker+bytes." : "Log format: text HEX records."); break;
-    case ACTION_SETTING_SELECT_PREVIOUS: tab->ui.setting_index = tab->ui.setting_index == 0U ? 6U : tab->ui.setting_index - 1U; break;
-    case ACTION_SETTING_SELECT_NEXT: tab->ui.setting_index = (tab->ui.setting_index + 1U) % 7U; break;
+    case ACTION_SETTING_SELECT_PREVIOUS: tab->ui.setting_index = tab->ui.setting_index == 0U ? TUICON_UI_SETTING_COUNT - 1U : tab->ui.setting_index - 1U; break;
+    case ACTION_SETTING_SELECT_NEXT: tab->ui.setting_index = (tab->ui.setting_index + 1U) % TUICON_UI_SETTING_COUNT; break;
     case ACTION_SETTING_DECREASE: tuicon_app_apply_settings(tab, -1); break;
     case ACTION_SETTING_INCREASE: tuicon_app_apply_settings(tab, 1); break;
     case ACTION_OPEN_SETTING_CHOICES:
@@ -442,7 +481,7 @@ static void tuicon_app_process_input(TuiconApp *app) {
     TuiconInputEvent event;
     while (tuicon_input_next(&app->input, &event)) {
         TuiconTab *tab = tuicon_app_active_tab(app);
-        if (tab != NULL) tuicon_app_action(app, tuicon_ui_input_action(&tab->ui, &event));
+        if (tab != NULL) tuicon_app_action(app, tuicon_ui_input_action_for_terminal(&tab->ui, &tab->emulator, &event));
     }
 }
 
@@ -455,7 +494,7 @@ static void tuicon_app_redraw(TuiconApp *app) {
     for (index = 0U; index < app->tab_count; index++) {
         labels[index] = (TuiconTabLabel){ .title = app->tabs[index].title, .connected = app->tabs[index].serial.fd >= 0 };
     }
-    tuicon_ui_render(&tab->ui, &app->renderer, &tab->serial, labels, app->tab_count, app->active_tab);
+    tuicon_ui_render(&tab->ui, &app->renderer, &tab->serial, &tab->emulator, labels, app->tab_count, app->active_tab);
     if (tuicon_renderer_present(&app->renderer, app->terminal.output_fd)) app->needs_redraw = false;
     else app->should_quit = true;
 }
@@ -467,13 +506,8 @@ static void tuicon_app_process_serial_event(TuiconApp *app, size_t tab_index, sh
         tuicon_serial_close(&tab->serial); tuicon_ui_set_status(&tab->ui, "Serial device disconnected."); app->needs_redraw = true; return;
     }
     if ((revents & POLLIN) != 0) {
-        size_t before = tab->serial.rx.length;
-        if (!tuicon_serial_read_available(&tab->serial, error, sizeof(error))) { tuicon_serial_close(&tab->serial); tuicon_ui_set_status(&tab->ui, error); }
-        else if (tab->serial.rx.length > before) {
-            uint8_t received[4096]; size_t accepted = tab->serial.rx.length - before;
-            if (accepted > sizeof(received)) accepted = sizeof(received);
-            (void)tuicon_buffer_peek(&tab->serial.rx, tab->serial.rx.length - accepted, received, accepted);
-            tuicon_app_log_bytes(tab, "RX", received, accepted);
+        if (!tuicon_serial_read_available(&tab->serial, tuicon_app_receive_serial, tab, error, sizeof(error))) {
+            tuicon_serial_close(&tab->serial); tuicon_ui_set_status(&tab->ui, error);
         }
         app->needs_redraw = true;
     }
@@ -482,16 +516,31 @@ static void tuicon_app_process_serial_event(TuiconApp *app, size_t tab_index, sh
     }
 }
 
-int tuicon_app_run(void) {
+int tuicon_app_run(const TuiconAppOptions *options) {
     TuiconApp app;
     char error[160];
     memset(&app, 0, sizeof(app)); app.next_tab_id = 1U; tuicon_input_init(&app.input);
     app.port_count = tuicon_serial_discover(app.ports, TUICON_SERIAL_PORT_CAPACITY);
     if (!tuicon_app_tab_init(&app, &app.tabs[0], app.next_tab_id++)) return 1;
     app.tab_count = 1U;
+    if (options != NULL) {
+        app.tabs[0].serial.config = options->serial_config;
+        app.tabs[0].ui.cursor_style = options->cursor_style;
+    }
     tuicon_terminal_install_signal_handlers();
     if (!tuicon_terminal_start(&app.terminal, STDIN_FILENO, STDOUT_FILENO, error, sizeof(error))) { (void)fprintf(stderr, "%s\n", error); tuicon_app_tab_destroy(&app.tabs[0]); return 1; }
-    if (!tuicon_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows)) { tuicon_terminal_restore(&app.terminal); tuicon_app_tab_destroy(&app.tabs[0]); (void)fprintf(stderr, "cannot allocate renderer\n"); return 1; }
+    if (!tuicon_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows) || !tuicon_app_resize_emulators(&app)) {
+        tuicon_terminal_restore(&app.terminal); tuicon_app_tab_destroy(&app.tabs[0]);
+        (void)fprintf(stderr, "cannot allocate terminal screen\n"); return 1;
+    }
+    if (options != NULL && options->connect_on_start) {
+        if (!tuicon_serial_open(&app.tabs[0].serial, options->device, &app.tabs[0].serial.config, error, sizeof(error))) {
+            tuicon_renderer_destroy(&app.renderer); tuicon_terminal_restore(&app.terminal); tuicon_app_tab_destroy(&app.tabs[0]);
+            (void)fprintf(stderr, "%s\n", error); return 1;
+        }
+        app.tabs[0].ui.focus = TUICON_FOCUS_TERMINAL;
+        (void)snprintf(app.tabs[0].ui.status, sizeof(app.tabs[0].ui.status), "Connected to %.140s.", options->device);
+    }
     app.needs_redraw = true;
     while (!app.should_quit) {
         struct pollfd fds[1U + TUICON_TAB_CAPACITY]; size_t tab_map[TUICON_TAB_CAPACITY]; nfds_t count = 1U;
@@ -508,7 +557,11 @@ int tuicon_app_run(void) {
         if (result < 0 && errno != EINTR) { tuicon_ui_set_status(&tuicon_app_active_tab(&app)->ui, "poll failed; exiting."); app.should_quit = true; }
         signals = tuicon_terminal_take_signals();
         if ((signals & 2) != 0) app.should_quit = true;
-        if ((signals & 1) != 0 && tuicon_terminal_refresh_size(&app.terminal) && tuicon_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows)) app.needs_redraw = true;
+        if ((signals & 1) != 0 && tuicon_terminal_refresh_size(&app.terminal) &&
+            tuicon_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows)) {
+            if (tuicon_app_resize_emulators(&app)) app.needs_redraw = true;
+            else tuicon_ui_set_status(&tuicon_app_active_tab(&app)->ui, "Terminal screen resize failed.");
+        }
         if (result > 0 && (fds[0].revents & POLLIN) != 0) { ssize_t read_count = read(app.terminal.input_fd, input, sizeof(input)); if (read_count > 0) tuicon_input_feed(&app.input, input, (size_t)read_count); }
         if (result > 0) {
             for (index = 1U; index < (size_t)count; index++) if (fds[index].revents != 0) tuicon_app_process_serial_event(&app, tab_map[index - 1U], fds[index].revents);
