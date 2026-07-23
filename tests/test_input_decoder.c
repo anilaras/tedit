@@ -17,6 +17,8 @@ bool test_input_decoder(void) {
     tuicon_input_feed(&decoder, (const uint8_t *)"[B", 2U);
     if (!next_key(&decoder, TUICON_KEY_F2)) return false;
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[<0;4;3M", strlen("\033[<0;4;3M")); if (!tuicon_input_next(&decoder, &event) || event.type != TUICON_INPUT_MOUSE || event.mouse_x != 3 || event.mouse_y != 2) return false;
+    tuicon_input_feed(&decoder, (const uint8_t *)"\033[<32;6;4M", strlen("\033[<32;6;4M"));
+    if (!tuicon_input_next(&decoder, &event) || event.type != TUICON_INPUT_MOUSE || !event.mouse_motion || event.mouse_x != 5 || event.mouse_y != 3) return false;
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[20", 4U); tuicon_input_feed(&decoder, (const uint8_t *)"0~x\033[201~", strlen("0~x\033[201~")); if (!tuicon_input_next(&decoder, &event) || event.key != TUICON_KEY_PASTE) return false;
     memset(long_input, 'x', sizeof(long_input)); tuicon_input_feed(&decoder, (const uint8_t *)"\033[", 2U); tuicon_input_feed(&decoder, long_input, sizeof(long_input)); tuicon_input_timeout(&decoder);
     while (tuicon_input_next(&decoder, &event)) { }

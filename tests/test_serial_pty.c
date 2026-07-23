@@ -34,6 +34,10 @@ bool test_serial_pty(void) {
     tuicon_serial_config_default(&first_config); tuicon_serial_config_default(&second_config);
     second_config.baud_rate = 9600U; second_config.parity = TUICON_PARITY_EVEN;
     if (!tuicon_serial_open(&first, first_path, &first_config, NULL, 0U) || !tuicon_serial_open(&second, second_path, &second_config, NULL, 0U)) goto cleanup;
+    if (tuicon_buffer_write(&first.rx, first_bytes, sizeof(first_bytes)) != sizeof(first_bytes) ||
+        !tuicon_serial_queue(&first, first_bytes, sizeof(first_bytes)) ||
+        !tuicon_serial_open(&first, first_path, &first_config, NULL, 0U) || first.rx.length != 0U ||
+        first.tx.length != 0U || first.rx_total != 0U || first.tx_total != 0U) goto cleanup;
     if (second.config.baud_rate != 9600U || second.config.parity != TUICON_PARITY_EVEN) goto cleanup;
     if (write(first_master, first_bytes, sizeof(first_bytes)) != (ssize_t)sizeof(first_bytes) || write(second_master, second_bytes, sizeof(second_bytes)) != (ssize_t)sizeof(second_bytes)) goto cleanup;
     serial_fds[0] = (struct pollfd){ .fd = first.fd, .events = POLLIN, .revents = 0 };

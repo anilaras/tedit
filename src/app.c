@@ -247,6 +247,53 @@ static void tuicon_app_close_tab(TuiconApp *app, size_t index) {
     tuicon_ui_set_status(&tuicon_app_active_tab(app)->ui, "Terminal tab closed.");
 }
 
+static bool tuicon_app_update_selection(TuiconTab *tab, bool begin) {
+    size_t start, end;
+    if (tab == NULL || !tuicon_ui_terminal_selection_range(&tab->ui, &tab->serial.rx,
+                                                            tab->ui.selection_mouse_x, tab->ui.selection_mouse_y,
+                                                            &start, &end)) {
+        if (begin) tab->ui.selection_active = false;
+        return false;
+    }
+    if (begin) {
+        tab->ui.selection_anchor_start = start;
+        tab->ui.selection_anchor_end = end;
+        tab->ui.selection_start = start;
+        tab->ui.selection_end = end;
+        tab->ui.selection_active = true;
+        return true;
+    }
+    if (!tab->ui.selection_active) return false;
+    if (start != tab->ui.selection_anchor_start || end != tab->ui.selection_anchor_end) tab->ui.selection_moved = true;
+    tab->ui.selection_start = start < tab->ui.selection_anchor_start ? start : tab->ui.selection_anchor_start;
+    tab->ui.selection_end = end > tab->ui.selection_anchor_end ? end : tab->ui.selection_anchor_end;
+    return true;
+}
+
+static void tuicon_app_copy_selection(TuiconApp *app, TuiconTab *tab) {
+    size_t length, copied;
+    bool terminal_copied;
+    if (app == NULL || tab == NULL) return;
+    if (!tab->ui.selection_active || tab->ui.selection_end <= tab->ui.selection_start ||
+        tab->ui.selection_end > tab->serial.rx.length) {
+        tuicon_ui_set_status(&tab->ui, "Select terminal text before copying.");
+        return;
+    }
+    length = tab->ui.selection_end - tab->ui.selection_start;
+    if (length > sizeof(tab->ui.clipboard)) length = sizeof(tab->ui.clipboard);
+    copied = tuicon_buffer_peek(&tab->serial.rx, tab->ui.selection_start, tab->ui.clipboard, length);
+    tab->ui.clipboard_length = copied;
+    if (copied == 0U) { tuicon_ui_set_status(&tab->ui, "Selected text is no longer available."); return; }
+    terminal_copied = tuicon_terminal_copy_to_clipboard(&app->terminal, tab->ui.clipboard, copied);
+    if (copied < tab->ui.selection_end - tab->ui.selection_start) {
+        tuicon_ui_set_status(&tab->ui, "Selection truncated to 4096 bytes and copied.");
+    } else if (terminal_copied) {
+        tuicon_ui_set_status(&tab->ui, "Selection copied to this tab and the terminal clipboard.");
+    } else {
+        tuicon_ui_set_status(&tab->ui, "Selection copied to this tab.");
+    }
+}
+
 static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     TuiconTab *tab = tuicon_app_active_tab(app);
     char error[160];
@@ -262,7 +309,13 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     case ACTION_CONNECT_TOGGLE:
         if (tab->serial.fd >= 0) { tuicon_serial_close(&tab->serial); tuicon_ui_set_status(&tab->ui, "Disconnected."); }
         else if (tab->ui.port_count == 0U) tuicon_ui_set_status(&tab->ui, "No serial ports found.");
-        else if (tuicon_serial_open(&tab->serial, tab->ui.ports[tab->ui.selected_port], &tab->serial.config, error, sizeof(error))) tuicon_ui_set_status(&tab->ui, "Connected.");
+        else if (tuicon_serial_open(&tab->serial, tab->ui.ports[tab->ui.selected_port], &tab->serial.config, error, sizeof(error))) {
+            tab->ui.scroll_offset = 0U;
+            tab->ui.follow = true;
+            tab->ui.selection_active = false;
+            tab->ui.selection_dragging = false;
+            tuicon_ui_set_status(&tab->ui, "Connected.");
+        }
         else tuicon_ui_set_status(&tab->ui, error);
         break;
     case ACTION_SEND:
@@ -276,6 +329,23 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         else if (tab->ui.terminal_input_length == 0U || !tuicon_serial_queue(&tab->serial, tab->ui.terminal_input, tab->ui.terminal_input_length)) tuicon_ui_set_status(&tab->ui, "Transmit queue is full.");
         else tuicon_app_log_bytes(tab, "TX", tab->ui.terminal_input, tab->ui.terminal_input_length);
         tab->ui.terminal_input_length = 0U; break;
+    case ACTION_COPY_SELECTION: tuicon_app_copy_selection(app, tab); break;
+    case ACTION_PASTE_SELECTION:
+        if (tab->serial.fd < 0) tuicon_ui_set_status(&tab->ui, "Cannot paste: no serial port connected.");
+        else if (tab->ui.clipboard_length == 0U) tuicon_ui_set_status(&tab->ui, "No copied selection in this tab.");
+        else if (!tuicon_serial_queue(&tab->serial, tab->ui.clipboard, tab->ui.clipboard_length)) tuicon_ui_set_status(&tab->ui, "Transmit queue is full.");
+        else { tuicon_app_log_bytes(tab, "TX", tab->ui.clipboard, tab->ui.clipboard_length); tuicon_ui_set_status(&tab->ui, "Copied selection queued for transmission."); }
+        break;
+    case ACTION_SELECTION_BEGIN:
+        (void)tuicon_app_update_selection(tab, true);
+        if (!tab->ui.selection_active) tab->ui.selection_dragging = false;
+        break;
+    case ACTION_SELECTION_UPDATE: (void)tuicon_app_update_selection(tab, false); break;
+    case ACTION_SELECTION_END:
+        (void)tuicon_app_update_selection(tab, false);
+        tab->ui.selection_dragging = false;
+        if (tab->ui.selection_moved) tuicon_app_copy_selection(app, tab);
+        break;
     case ACTION_TOGGLE_BATCH_SEND:
         tab->ui.batch_send_open = !tab->ui.batch_send_open; if (tab->ui.batch_send_open) tab->ui.hex_open = false;
         tuicon_ui_set_status(&tab->ui, tab->ui.batch_send_open ? "Batch Send open: paste commands, then press Enter." : "Batch Send closed."); break;
@@ -323,6 +393,8 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         tuicon_buffer_clear(&tab->serial.rx);
         tab->ui.scroll_offset = 0U;
         tab->ui.follow = true;
+        tab->ui.selection_active = false;
+        tab->ui.selection_dragging = false;
         tuicon_ui_set_status(&tab->ui, "Terminal view cleared.");
         break;
     case ACTION_SCROLL_UP:

@@ -82,7 +82,7 @@ On Linux, custom baud rates use the kernel `termios2` interface and accept value
 
 ## Keyboard and mouse controls
 
-Every main mouse action has a keyboard path. `Tab` and `Shift+Tab` move through visible top-bar controls and the terminal; `Enter` activates the focused item. In modal lists, use `Up`/`Down` and `Enter`; `Esc` cancels or closes the active panel.
+Every main mouse action has a keyboard path. Drag in the normal terminal panel to select text; selection is per tab and is copied when released. `Tab` and `Shift+Tab` move through visible top-bar controls and the terminal; `Enter` activates the focused item. In modal lists, use `Up`/`Down` and `Enter`; `Esc` cancels or closes the active panel.
 
 | Control | Action |
 | --- | --- |
@@ -98,6 +98,8 @@ Every main mouse action has a keyboard path. `Tab` and `Shift+Tab` move through 
 | `Ctrl+W` | Close the active tab; asks for confirmation when connected |
 | `Ctrl+O` | Connect or disconnect the selected port |
 | `Ctrl+K` / `Ctrl+L` | Clear received terminal data in the active tab |
+| `Ctrl+C` | Copy the active tab's selected terminal text |
+| `Ctrl+V` | Send the active tab's copied selection to its serial port |
 | `Ctrl+S` | Open/close Batch Send |
 | `Ctrl+R` | Force a full redraw |
 | `Ctrl+Q` | Quit and restore the local terminal |

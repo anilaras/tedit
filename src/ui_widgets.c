@@ -162,9 +162,9 @@ static void tuicon_ui_keep_choice_visible(TuiconUi *ui) {
 }
 
 static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *buffer, TuiconRect rectangle,
-                                size_t scroll_offset, bool wrap_text) {
+                                size_t scroll_offset, bool wrap_text, const TuiconUi *ui) {
     uint8_t bytes[4096];
-    size_t visible, take, index;
+    size_t visible, take, index, start;
     int x, y, right, bottom;
     if (rectangle.width < 8 || rectangle.height < 4) return;
     right = rectangle.x + rectangle.width - 2; bottom = rectangle.y + rectangle.height - 1;
@@ -172,7 +172,8 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
     if (visible > sizeof(bytes)) visible = sizeof(bytes);
     take = buffer->length < visible ? buffer->length : visible;
     if (scroll_offset > buffer->length - take) scroll_offset = buffer->length - take;
-    (void)tuicon_buffer_peek(buffer, buffer->length - take - scroll_offset, bytes, take);
+    start = buffer->length - take - scroll_offset;
+    (void)tuicon_buffer_peek(buffer, start, bytes, take);
     if (take == 0U) {
         tuicon_ui_text(renderer, rectangle.x + 2, rectangle.y + 2, rectangle.width - 4,
                        "No serial data yet. Focus this panel to type directly.", TUICON_COLOR_MUTED,
@@ -184,6 +185,7 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
         uint8_t value = bytes[index];
         uint32_t glyph;
         size_t consumed;
+        uint8_t attributes;
         if (value == '\r') { x = rectangle.x + 2; index++; continue; }
         if (value == '\n') { x = rectangle.x + 2; y++; index++; continue; }
         if (value == '\b' || value == 0x7fU) { if (x > rectangle.x + 2) x--; index++; continue; }
@@ -196,13 +198,63 @@ static void tuicon_ui_text_view(TuiconRenderer *renderer, const TuiconBuffer *bu
         }
         consumed = tuicon_ui_utf8_decode(bytes + index, take - index, &glyph);
         if (consumed == 0U) return;
+        attributes = ui != NULL && ui->selection_active && start + index < ui->selection_end &&
+                     start + index + consumed > ui->selection_start ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE;
         tuicon_renderer_put(renderer, x, y, glyph,
-                            TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+                            TUICON_COLOR_GREEN, TUICON_COLOR_PANEL_BG, attributes);
         index += consumed;
         x++;
         if (wrap_text && x >= right) { x = rectangle.x + 2; y++; }
         if (!wrap_text && x >= right) break;
     }
+}
+
+bool tuicon_ui_terminal_selection_range(const TuiconUi *ui, const TuiconBuffer *buffer, int mouse_x, int mouse_y,
+                                        size_t *start, size_t *end) {
+    uint8_t bytes[4096];
+    size_t visible, take, index, first;
+    int x, y, right, bottom;
+    if (ui == NULL || buffer == NULL || start == NULL || end == NULL || ui->layout.terminal.width < 8 ||
+        ui->layout.terminal.height < 4 || ui->hex_open) return false;
+    right = ui->layout.terminal.x + ui->layout.terminal.width - 2;
+    bottom = ui->layout.terminal.y + ui->layout.terminal.height - 1;
+    visible = (size_t)(right - ui->layout.terminal.x - 1) * (size_t)(bottom - ui->layout.terminal.y - 2);
+    if (visible > sizeof(bytes)) visible = sizeof(bytes);
+    take = buffer->length < visible ? buffer->length : visible;
+    if (ui->scroll_offset > buffer->length - take) return false;
+    first = buffer->length - take - ui->scroll_offset;
+    (void)tuicon_buffer_peek(buffer, first, bytes, take);
+    x = ui->layout.terminal.x + 2; y = ui->layout.terminal.y + 2;
+    for (index = 0U; index < take && y < bottom;) {
+        uint8_t value = bytes[index];
+        size_t consumed;
+        if (value == '\r') { x = ui->layout.terminal.x + 2; index++; continue; }
+        if (value == '\n') { x = ui->layout.terminal.x + 2; y++; index++; continue; }
+        if (value == '\b' || value == 0x7fU) { if (x > ui->layout.terminal.x + 2) x--; index++; continue; }
+        if (value == '\t') {
+            if (mouse_y == y && mouse_x >= x && mouse_x < x + 4 && mouse_x < right) {
+                *start = first + index; *end = *start + 1U; return true;
+            }
+            do { x++; } while (x < right && (x - (ui->layout.terminal.x + 2)) % 4 != 0);
+            if (ui->wrap_text && x >= right) { x = ui->layout.terminal.x + 2; y++; }
+            index++;
+            continue;
+        }
+        {
+            uint32_t glyph;
+            consumed = tuicon_ui_utf8_decode(bytes + index, take - index, &glyph);
+            (void)glyph;
+        }
+        if (consumed == 0U) return false;
+        if (mouse_x == x && mouse_y == y) {
+            *start = first + index; *end = *start + consumed; return true;
+        }
+        index += consumed;
+        x++;
+        if (ui->wrap_text && x >= right) { x = ui->layout.terminal.x + 2; y++; }
+        if (!ui->wrap_text && x >= right) break;
+    }
+    return false;
 }
 
 static void tuicon_ui_hexdump(TuiconRenderer *renderer, const TuiconBuffer *buffer, TuiconRect rectangle,
@@ -338,6 +390,12 @@ TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event)
     if (ui == NULL || event == NULL) return ACTION_NONE;
     if (event->type == TUICON_INPUT_MOUSE) {
         if (event->mouse_wheel) return event->mouse_button == 0 ? ACTION_SCROLL_UP : ACTION_SCROLL_DOWN;
+        if (ui->selection_dragging) {
+            ui->selection_mouse_x = event->mouse_x;
+            ui->selection_mouse_y = event->mouse_y;
+            if (event->mouse_motion) return ACTION_SELECTION_UPDATE;
+            if (!event->mouse_pressed) return ACTION_SELECTION_END;
+        }
         if (!event->mouse_pressed) return ACTION_NONE;
         if (ui->help_open) return ACTION_CLOSE_MODAL;
         if (ui->rename_open) {
@@ -417,6 +475,13 @@ TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event)
             return ACTION_TOGGLE_LOG_MENU;
         } else if (tuicon_ui_hit(&ui->layout.terminal, event->mouse_x, event->mouse_y)) {
             ui->focus = TUICON_FOCUS_TERMINAL;
+            if (!ui->hex_open) {
+                ui->selection_mouse_x = event->mouse_x;
+                ui->selection_mouse_y = event->mouse_y;
+                ui->selection_dragging = true;
+                ui->selection_moved = false;
+                return ACTION_SELECTION_BEGIN;
+            }
         }
         return ACTION_NONE;
     }
@@ -461,7 +526,8 @@ TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event)
         case 19: return ACTION_TOGGLE_BATCH_SEND;
         case 20: return ACTION_NEW_TAB;
         case 23: ui->tab_target = TUICON_UI_TAB_CAPACITY; return ACTION_CLOSE_TAB_REQUEST;
-        case 22: return ACTION_TOGGLE_VIEW_MODE;
+        case 3: return ACTION_COPY_SELECTION;
+        case 22: return ACTION_PASTE_SELECTION;
         case 18: return ACTION_FORCE_REDRAW;
         default: break;
         }
@@ -629,7 +695,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
     tuicon_ui_box(renderer, ui->layout.terminal, title,
                   ui->focus == TUICON_FOCUS_TERMINAL || ui->hex_open);
     if (ui->hex_open) tuicon_ui_hexdump(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset);
-    else tuicon_ui_text_view(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset, ui->wrap_text);
+    else tuicon_ui_text_view(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset, ui->wrap_text, ui);
     tuicon_ui_fill(renderer, ui->layout.status, TUICON_COLOR_TEXT, TUICON_COLOR_STATUS_BG);
     (void)snprintf(top, sizeof(top), "%s  Port: %s  %u %u%c%u  Flow: %s  RX: %zu B  TX: %zu B",
                    serial->fd >= 0 ? "CONNECTED" : "DISCONNECTED", serial->fd >= 0 ? serial->path : "--",
@@ -778,7 +844,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                        "F2 Ports | F3 Settings | F4 HEX | F5 refresh (Ports) | F6 Log | F7 name | F8/F9 tabs",
                        TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 5, modal.width - 4,
-                       "PageUp/PageDown or wheel scrolls. Ctrl+L clears. Ctrl+S sends a buffered command batch.", TUICON_COLOR_TEXT,
+                       "Drag terminal text to select. Ctrl+C copies; Ctrl+V sends this tab's selection.", TUICON_COLOR_TEXT,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
     }
 }

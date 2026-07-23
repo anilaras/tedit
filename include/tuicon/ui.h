@@ -9,7 +9,7 @@
 #include "tuicon/serial.h"
 
 typedef struct TuiconRect { int x; int y; int width; int height; } TuiconRect;
-enum { TUICON_UI_TAB_CAPACITY = 8, TUICON_TAB_TITLE_CAPACITY = 25 };
+enum { TUICON_UI_TAB_CAPACITY = 8, TUICON_TAB_TITLE_CAPACITY = 25, TUICON_UI_CLIPBOARD_CAPACITY = 4096 };
 typedef struct TuiconTabLabel { const char *title; bool connected; } TuiconTabLabel;
 typedef enum TuiconFocus { TUICON_FOCUS_PORTS, TUICON_FOCUS_TERMINAL, TUICON_FOCUS_CONNECTION,
                            TUICON_FOCUS_EDITOR, TUICON_FOCUS_SEND, TUICON_FOCUS_STATUS, TUICON_FOCUS_COUNT } TuiconFocus;
@@ -49,6 +49,17 @@ typedef struct TuiconUi {
     size_t editor_cursor;
     uint8_t terminal_input[8];
     size_t terminal_input_length;
+    uint8_t clipboard[TUICON_UI_CLIPBOARD_CAPACITY];
+    size_t clipboard_length;
+    size_t selection_start;
+    size_t selection_end;
+    size_t selection_anchor_start;
+    size_t selection_anchor_end;
+    int selection_mouse_x;
+    int selection_mouse_y;
+    bool selection_active;
+    bool selection_dragging;
+    bool selection_moved;
     size_t scroll_offset;
     char hex_editor[1024];
     size_t hex_editor_length;
@@ -65,6 +76,8 @@ void tuicon_ui_init(TuiconUi *ui);
 void tuicon_ui_calculate_layout(TuiconLayout *layout, int columns, int rows);
 bool tuicon_ui_hit(const TuiconRect *rectangle, int x, int y);
 TuiconAction tuicon_ui_input_action(TuiconUi *ui, const TuiconInputEvent *event);
+bool tuicon_ui_terminal_selection_range(const TuiconUi *ui, const TuiconBuffer *buffer, int x, int y,
+                                        size_t *start, size_t *end);
 void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial *serial,
                       const TuiconTabLabel *tabs, size_t tab_count, size_t active_tab);
 void tuicon_ui_set_status(TuiconUi *ui, const char *message);

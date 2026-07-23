@@ -41,6 +41,7 @@ static void tuicon_input_mouse(TuiconInputDecoder *decoder) {
     event.type = TUICON_INPUT_MOUSE; event.mouse_x = (int)(x - 1U); event.mouse_y = (int)(y - 1U);
     event.mouse_pressed = suffix == 'M'; event.mouse_button = (int)(button & 3U);
     event.mouse_wheel = (button & 64U) != 0U;
+    event.mouse_motion = (button & 32U) != 0U;
     tuicon_input_push(decoder, event);
 }
 

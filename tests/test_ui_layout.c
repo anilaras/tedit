@@ -38,6 +38,28 @@ bool test_ui_layout(void) {
         renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 4)].glyph != 0x011fU) {
         tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
+    {
+        size_t start, end;
+        if (!tuicon_ui_terminal_selection_range(&ui, &serial.rx, ui.layout.terminal.x + 2, ui.layout.terminal.y + 2, &start, &end) ||
+            start != 0U || end != 2U ||
+            !tuicon_ui_terminal_selection_range(&ui, &serial.rx, ui.layout.terminal.x + 4, ui.layout.terminal.y + 2, &start, &end) ||
+            start != 4U || end != 6U) {
+            tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+        }
+    }
+    ui.selection_active = true; ui.selection_start = 0U; ui.selection_end = 6U;
+    tuicon_ui_render(&ui, &renderer, &serial, tabs, sizeof(tabs) / sizeof(tabs[0]), 1U);
+    if (renderer.current[(size_t)(ui.layout.terminal.y + 2) * 120U + (size_t)(ui.layout.terminal.x + 3)].attributes != TUICON_ATTR_REVERSE) {
+        tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
+    }
+    ui.selection_active = false;
+    event.type = TUICON_INPUT_MOUSE; event.mouse_pressed = true;
+    event.mouse_x = ui.layout.terminal.x + 2; event.mouse_y = ui.layout.terminal.y + 2;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_SELECTION_BEGIN || !ui.selection_dragging) return false;
+    event.mouse_motion = true; event.mouse_x = ui.layout.terminal.x + 4;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_SELECTION_UPDATE) return false;
+    event.mouse_motion = false; event.mouse_pressed = false;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_SELECTION_END) return false;
     event.type = TUICON_INPUT_MOUSE; event.mouse_pressed = true;
     event.mouse_x = ui.layout.tabs[1].x; event.mouse_y = ui.layout.tabs[1].y;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_SELECT_TAB || ui.tab_target != 1U) { tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false; }
@@ -50,6 +72,10 @@ bool test_ui_layout(void) {
     if (tuicon_ui_input_action(&ui, &event) != ACTION_TERMINAL_INPUT || ui.terminal_input_length != 1U || ui.terminal_input[0] != 'x') return false;
     event.key = TUICON_KEY_CONTROL; event.control = 12;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_CLEAR_VIEW) return false;
+    event.control = 3;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_COPY_SELECTION) return false;
+    event.control = 22;
+    if (tuicon_ui_input_action(&ui, &event) != ACTION_PASTE_SELECTION) return false;
     event.control = 19;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_TOGGLE_BATCH_SEND) return false;
     ui.focus = TUICON_FOCUS_PORTS;

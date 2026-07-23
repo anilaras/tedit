@@ -25,6 +25,7 @@ typedef struct TuiconInputEvent {
     int mouse_button;
     bool mouse_pressed;
     bool mouse_wheel;
+    bool mouse_motion;
 } TuiconInputEvent;
 
 enum { TUICON_INPUT_SEQUENCE_CAPACITY = 128, TUICON_INPUT_EVENT_CAPACITY = 2048 };

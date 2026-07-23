@@ -26,6 +26,28 @@ bool tuicon_terminal_write_all(int fd, const char *data, unsigned length) {
     return true;
 }
 
+bool tuicon_terminal_copy_to_clipboard(const TuiconTerminal *terminal, const uint8_t *data, size_t length) {
+    enum { TUICON_TERMINAL_CLIPBOARD_MAX = 4096, TUICON_CLIPBOARD_OUTPUT_CAPACITY = 5472 };
+    char output[TUICON_CLIPBOARD_OUTPUT_CAPACITY];
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t index = 0U, used = 0U;
+    if (terminal == NULL || !terminal->active || data == NULL || length == 0U || length > TUICON_TERMINAL_CLIPBOARD_MAX) return false;
+    output[used++] = '\033'; output[used++] = ']'; output[used++] = '5'; output[used++] = '2';
+    output[used++] = ';'; output[used++] = 'c'; output[used++] = ';';
+    while (index < length) {
+        uint32_t group = (uint32_t)data[index++] << 16U;
+        size_t remaining = length - index;
+        if (remaining > 0U) group |= (uint32_t)data[index++] << 8U;
+        if (remaining > 1U) group |= (uint32_t)data[index++];
+        output[used++] = alphabet[(group >> 18U) & 0x3fU];
+        output[used++] = alphabet[(group >> 12U) & 0x3fU];
+        output[used++] = remaining > 0U ? alphabet[(group >> 6U) & 0x3fU] : '=';
+        output[used++] = remaining > 1U ? alphabet[group & 0x3fU] : '=';
+    }
+    output[used++] = '\a';
+    return tuicon_terminal_write_all(terminal->output_fd, output, (unsigned)used);
+}
+
 void tuicon_terminal_install_signal_handlers(void) {
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -50,7 +72,7 @@ bool tuicon_terminal_refresh_size(TuiconTerminal *terminal) {
 
 bool tuicon_terminal_start(TuiconTerminal *terminal, int input_fd, int output_fd, char *error, unsigned error_size) {
     struct termios raw;
-    const char *enable = "\x1b[?1049h\x1b[?25l\x1b[?1000h\x1b[?1006h\x1b[?2004h";
+    const char *enable = "\x1b[?1049h\x1b[?25l\x1b[?1002h\x1b[?1006h\x1b[?2004h";
     if (terminal == NULL || !isatty(input_fd) || !isatty(output_fd)) {
         if (error != NULL && error_size > 0U) (void)snprintf(error, error_size, "TUICON requires an interactive terminal");
         return false;
@@ -76,7 +98,7 @@ failure:
 }
 
 void tuicon_terminal_restore(TuiconTerminal *terminal) {
-    const char *disable = "\x1b[?2004l\x1b[?1006l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[0m";
+    const char *disable = "\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[?1049l\x1b[0m";
     if (terminal == NULL) return;
     if (terminal->active) (void)tuicon_terminal_write_all(terminal->output_fd, disable, (unsigned)strlen(disable));
     if (terminal->has_saved_termios) (void)tcsetattr(terminal->input_fd, TCSAFLUSH, &terminal->saved_termios);

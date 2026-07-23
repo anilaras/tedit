@@ -153,7 +153,15 @@ bool tuicon_serial_open(TuiconSerial *serial, const char *path, const TuiconSeri
         ((config->dtr || config->rts) && !tuicon_serial_apply_modem_lines(fd, config))) {
         int saved = errno; if (fd >= 0) (void)close(fd); errno = saved; goto failure;
     }
-    tuicon_serial_close(serial); serial->fd = fd; memcpy(serial->path, path, strlen(path) + 1U); serial->config = *config; return true;
+    tuicon_serial_close(serial);
+    tuicon_buffer_clear(&serial->rx);
+    tuicon_buffer_clear(&serial->tx);
+    serial->rx_total = 0U;
+    serial->tx_total = 0U;
+    serial->fd = fd;
+    memcpy(serial->path, path, strlen(path) + 1U);
+    serial->config = *config;
+    return true;
 failure:
     if (error != NULL && error_capacity > 0U) tuicon_error_message(error, error_capacity, "cannot open serial port", errno);
     return false;
@@ -190,7 +198,11 @@ bool tuicon_serial_read_available(TuiconSerial *serial, char *error, size_t erro
     }
 }
 
-bool tuicon_serial_queue(TuiconSerial *serial, const uint8_t *data, size_t length) { return serial != NULL && tuicon_buffer_write(&serial->tx, data, length) == length; }
+bool tuicon_serial_queue(TuiconSerial *serial, const uint8_t *data, size_t length) {
+    if (serial == NULL || data == NULL || serial->tx.length > serial->tx.capacity ||
+        length > serial->tx.capacity - serial->tx.length) return false;
+    return tuicon_buffer_write(&serial->tx, data, length) == length;
+}
 bool tuicon_serial_flush(TuiconSerial *serial, char *error, size_t error_capacity) {
     uint8_t data[4096];
     if (serial == NULL || serial->fd < 0) return false;
