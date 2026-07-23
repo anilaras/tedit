@@ -22,6 +22,9 @@ typedef struct TuiconInputEvent {
     TuiconInputType type;
     TuiconKey key;
     uint8_t byte;
+    uint8_t text[4];
+    uint8_t text_length;
+    uint32_t codepoint;
     int control;
     unsigned modifiers;
     int mouse_x;

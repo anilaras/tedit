@@ -1,193 +1,221 @@
 # TUICON
 
-TUICON is a small, dependency-free serial-terminal application for Linux and other POSIX systems. It provides a keyboard- and mouse-operable terminal user interface for connecting to serial Linux consoles, microcontrollers, and other UART devices—without `ncurses` or a shell subprocess.
+TUICON is a dependency-light, single-process POSIX terminal workspace. One
+TUICON process can keep serial consoles running while other tabs edit text or
+binary files. It uses `poll()`, `termios`, an internal VT/xterm screen model,
+and its own cell renderer; `ncurses` and a shell are not required.
 
-It is designed for the practical serial-terminal workflow: choose a port, configure its line settings, type directly into the terminal, inspect received data, and optionally send buffered text or HEX payloads.
+![TUICON serial terminal view](Screenshot.png)
 
-![TUICON running in a terminal: a colored top menu, a direct-input terminal panel, and a connection-status bar.](Screenshot.png)
+## Features
 
-## Highlights
+- `SERIAL`, `TEXT_EDITOR`, and `HEX_EDITOR` tabs in one 32-tab workspace
+- Starts in a text editor when no file, text, or serial operand is supplied
+- Built-in Open/Save As file browser with keyboard and mouse navigation,
+  directory traversal, hidden-file toggle, and bounded listings
+- Background serial I/O for inactive tabs, with independent settings,
+  emulator state, RX/TX buffers, and capture logs
+- Piece-table documents with 512 MiB file and 64 MiB undo-history limits
+- Text editing with grapheme-safe movement, selection, cut/copy/paste,
+  undo/redo, find/replace, go-to-line, indentation, bracket matching,
+  horizontal/vertical scrolling, and insert/overwrite modes
+- Mouse drag, double-click word, triple-click line selection, and autoscroll
+- Per-tab line numbers, enabled by default and resized with the line count
+- Binary editing with offset, HEX and ASCII columns, nibble/ASCII editing,
+  insert/overwrite/delete, raw selection, search, and go-to-offset
+- Atomic save with mode preservation, file-change detection, symlink target
+  preservation, `fsync()`, rename, and directory `fsync()`
+- UTF-8, UTF-8 BOM, UTF-16 LE/BE, original line-ending preservation, and
+  optional `iconv` legacy encodings
+- Built-in C, C++, and Python syntax highlighting and lint checks
+- Bounded declarative syntax definitions and explicitly approved native syntax
+  plugins
+- Internal, binary-safe 64 MiB clipboard shared by all tab types, with optional
+  Wayland/X11/macOS clipboard helpers
+- Unicode 17.0 grapheme and width tables embedded in the executable
+- Block and underline software cursors that remain visible without relying on
+  the host terminal cursor
 
-- Direct interactive serial-terminal input for Linux console sessions
-- ANSI/ECMA-48 colored TUI with mouse support and complete keyboard alternatives
-- Port discovery for `/dev/ttyUSB*`, `/dev/ttyACM*`, and `/dev/ttyS*`
-- Live serial settings: baud rate, data bits, parity, stop bits, flow control, DTR, and RTS
-- Common baud rates from 50 to 921600 plus a custom baud-rate entry (1–4000000 on Linux)
-- Independent Ports, Serial Settings, HEX, Batch Send, Capture Log, and Help panels
-- Scrollable bounded receive history, live-follow mode, text wrapping, and a separate HEX dump view
-- Buffered HEX and batch sending: content is validated/queued only after confirmation
-- Optional capture logging in readable RX/TX HEX or length-framed raw-record format
-- Up to eight independent terminal tabs, each with its own connection, settings, buffers, and capture log
-- Safe VT/xterm-style emulation: serial escape sequences are interpreted only in TUICON's internal screen model
+## Requirements and build
 
-## Requirements
-
-- A POSIX-like system; Linux is the primary target
-- A C17 compiler such as GCC or Clang
-- `make`
-- A terminal with ANSI color support; UTF-8 box drawing improves the presentation
-- Permission to access the target serial device
-
-TUICON has no external runtime libraries and does not require `ncurses`.
-
-## Build
-
-Create a debug build:
+The primary target is Linux/POSIX with an ISO C17 compiler and `make`.
 
 ```sh
 make debug
+make test
 ./build/debug/tuicon
 ```
 
-Create an optimized release binary:
+For an optimized binary and installation:
 
 ```sh
 make release
-./build/release/tuicon
-```
-
-Install the optimized release binary (the default destination is `/usr/local/bin`):
-
-```sh
 make install
 ```
 
-Choose a different prefix or a package staging directory when needed:
+`PREFIX` defaults to `/usr/local`; packaging can use `DESTDIR`.
 
 ```sh
 make install PREFIX="$HOME/.local"
 make install DESTDIR=/path/to/package-root
 ```
 
-Run the test suite and sanitizer build:
+Native syntax plugins and legacy encodings are optional build capabilities:
 
 ```sh
+make DLOPEN=0 ICONV=0 release
+```
+
+The serial terminal, UTF-8/UTF-16 editors, declarative syntax definitions, and
+built-in syntax support continue to work in that build. On platforms where
+`iconv` needs a separate library, pass it explicitly:
+
+```sh
+make ICONV_LIBS=-liconv release
+```
+
+The complete verification gate is:
+
+```sh
+make clean
+make debug
 make test
 make sanitize
+make lint
+make format-check
 ```
 
 ## Command-line use
 
-Open a serial device and apply its line settings immediately:
+Running `tuicon` without operands opens a new text editor. Create a serial
+terminal with `Ctrl+T`, or use the `+` menu and choose Serial.
+
+Open a serial connection:
 
 ```sh
-tuicon --device /dev/ttyUSB0 --baud 115200 --data-bits 8 --stop-bits 1 \
-  --parity none --flow none --dtr off --rts off
+tuicon --device /dev/ttyUSB0 --baud 115200 --data-bits 8 \
+  --stop-bits 1 --parity none --flow none --dtr off --rts off
 ```
 
-The device may also be the final positional argument. `--cursor block` and `--cursor underline`
-select the visible input-cursor style. Run `tuicon --help` for the complete option list.
+Open several files and direct text:
 
-## Quick start
+```sh
+tuicon --file main.c --file firmware.bin --text "temporary notes"
+```
 
-1. Start TUICON from a terminal. The first tab is named `Terminal 1`.
-2. Press `Ctrl+T` to create another independent terminal tab when needed.
-3. Press `F2` to open **Ports** for the active tab.
-4. Press `F5` to discover ports again if needed. The refresh item is shown only while Ports is open.
-5. Select a device with `Up`/`Down` and press `Enter`, or click it, to connect.
-6. Press `F3` to open **Serial Settings**. Select a row, then press `Enter` or click it to choose a value.
-7. Click the Terminal panel or use `Tab` to focus it, then type directly to the connected device.
+Load syntax extensions:
 
-The lower status bar always reports connection state, active line configuration, RX/TX counts, and the latest status message. Connection state is written as text as well as indicated with color.
+```sh
+tuicon --syntax-definition ./rust.tuicon-syntax main.rs
+tuicon --syntax-plugin /absolute/path/to/company-language.so source.company
+```
 
-## Serial settings
+Options `--file`, `--text`, `--device`, `--syntax-definition`, and
+`--syntax-plugin` are repeatable. `--encoding NAME` supplies the encoding for
+ambiguous text. `--cursor block|underline` selects the input cursor style.
+OSC52 publication is disabled by default and can be explicitly enabled with
+`--osc52 on`.
 
-The Serial Settings panel supports these options:
+Positional operands are classified as follows:
 
-- Baud rate: 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, and 921600
-- Custom baud rate: choose `Custom...`, type a decimal value, then press `Enter` or click **apply**
-- Data bits: 5, 6, 7, or 8
-- Parity: none, even, or odd
-- Stop bits: 1 or 2
-- Flow control: none, software (XON/XOFF), or hardware (RTS/CTS)
-- Independent DTR and RTS combinations
-- Text wrapping for the normal terminal view
-- Input cursor: block or underline (select from **Serial Settings**)
+- an existing regular file opens as text or binary after content detection;
+- a TTY character device opens as serial;
+- a path-like missing operand becomes a new file target;
+- remaining operands are joined with spaces into one unsaved text tab.
 
-On Linux, custom baud rates use the kernel `termios2` interface and accept values from 1 to 4000000. A device or driver can still reject an unsupported speed; TUICON reports that failure in the status bar. On non-Linux POSIX systems, only platform-supported standard rates are available.
+Use `--file`, `--text`, or `--device` when an operand is intentionally
+ambiguous. Run `tuicon --help` for all serial options.
 
-## Keyboard and mouse controls
+## Tabs and controls
 
-Every main mouse action has a keyboard path. Drag in the normal terminal panel to select text; selection is per tab and is copied when released. `Tab` and `Shift+Tab` move through visible top-bar controls and the terminal; `Enter` activates the focused item. In modal lists, use `Up`/`Down` and `Enter`; `Esc` cancels or closes the active panel.
+`Ctrl+T` creates a serial tab, `Ctrl+N` creates a text tab, and the `+` button
+opens a Serial/Text/HEX chooser. `F8`/`F9` switch tabs, `F7` renames the active
+tab, and `Ctrl+W` closes it. Scrolling the mouse wheel over the tab bar switches
+to the previous or next tab; the active tab remains visible when the bar
+overflows. Tab labels use variable widths and shorten long names with `...`
+without hiding the close button. Dirty editor tabs prompt for Save, Discard,
+or Cancel; quitting processes dirty tabs one at a time.
 
-| Control | Action |
+Serial tabs retain the established controls:
+
+| Control | Serial action |
 | --- | --- |
-| `F1` | Open/close Help |
-| `F2` | Open/close Ports |
-| `F3` | Open/close Serial Settings |
-| `F4` | Open/close buffered HEX mode |
-| `F5` | Refresh the port list while Ports is open |
-| `F6` | Open/close Capture Log |
-| `F7` | Rename the active terminal tab |
-| `F8` / `F9` | Previous / next terminal tab |
-| `Ctrl+T` | Create a new terminal tab (maximum 8) |
-| `Ctrl+W` | Close the active tab; asks for confirmation when connected |
-| `Ctrl+O` | Connect or disconnect the selected port |
-| `Ctrl+K` / `Ctrl+L` | Clear received terminal data in the active tab |
-| `Ctrl+C` | Copy the active tab's selected terminal text |
-| `Ctrl+V` | Send the active tab's copied selection to its serial port |
-| `Ctrl+S` | Open/close Batch Send |
-| `Ctrl+R` | Force a full redraw |
-| `Ctrl+Q` | Quit and restore the local terminal |
-| `PageUp` / `PageDown` / mouse wheel | Scroll received data |
-| `End` | Return to live-follow mode |
+| `F1` | Help |
+| `F2` | Ports |
+| `F3` | Serial settings |
+| `F4` | Buffered serial HEX view/input |
+| `F5` | Refresh ports while Ports is open |
+| `F6` | Capture log |
+| `Ctrl+S` | Batch send |
+| `Ctrl+O` | Connect/disconnect |
+| `Ctrl+C` / `Ctrl+V` | Copy selection / send clipboard |
+| `PageUp` / `PageDown` / wheel | Scroll RX history |
+| `End` | Resume live follow |
 
-When the normal Terminal panel has focus, TUICON forwards printable input and terminal keys to the serial peer:
+`F1` through `F9` remain TUICON actions even when the serial terminal has
+input focus; they are never accidentally transmitted. `F10` through `F12`,
+navigation keys, control keys, bracketed paste, xterm modifiers, CSI-u, and
+modifyOtherKeys input are encoded for the serial peer.
 
-- `Enter` sends carriage return (`CR`)
-- `Backspace` sends `DEL`
-- `Delete` sends `CSI 3 ~`
-- Arrow keys, `Home`, and `End` follow the peer's normal or application-cursor mode
-- `Insert`, `Delete`, `PageUp`, `PageDown`, `F10`, `F11`, and `F12` are encoded as xterm-compatible sequences
-- Shift, Alt, and Ctrl modifiers on cursor, navigation, and function keys use xterm CSI modifier encoding
-- `Escape`, `Tab`, control keys, and pasted bytes are forwarded safely
+Text and HEX editor controls:
 
-`F1`–`F9`, Terminal panel odaktayken de TUICON arayüz kısayollarıdır; Help, Ports, Settings,
-HEX, Log, terminal adı ve sekme işlemlerini açarlar.
+| Control | Editor action |
+| --- | --- |
+| `Ctrl+S` / `Ctrl+Shift+S` | Save / Save As |
+| `Ctrl+O` | Open |
+| `Ctrl+F` / `Ctrl+H` | Find / replace |
+| `Ctrl+G` | Go to line or byte offset |
+| `Ctrl+Z` / `Ctrl+Y` | Undo / redo |
+| `Ctrl+X/C/V/A` | Cut / copy / paste / select all |
+| `F2` / `F3` / `F4` | Open / Save As / Find |
+| `F5` | Toggle line numbers |
+| `F6` | Run lint |
+| `F10` | Editor settings and syntax extension loader |
+| `Shift+F6` / `Alt+F6` | Next / previous diagnostic |
+| `Insert` | Insert/overwrite |
+| `Tab` / `Shift+Tab` | Indent/unindent, or switch HEX/ASCII column |
 
-## Sending data
+See [editor behavior](docs/editor.md), [syntax and plugins](docs/syntax.md),
+[controls](docs/controls.md), [architecture](docs/architecture.md), and
+[security](docs/security.md) for details.
 
-### Direct terminal input
+## File and clipboard behavior
 
-Use the main Terminal panel for interactive shells and serial consoles. Typed characters are queued immediately for the connected serial port.
+Open, Save As, and syntax extension loading use TUICON's built-in file browser.
+Arrow keys, Home/End, PageUp/PageDown, and the mouse select entries. Typing
+selects the next filename with that prefix. Enter or Right opens a directory;
+Enter or the Open/Save/Load button accepts a file. Backspace, Left, `Alt+Up`,
+`Ctrl+U`, or the `[.. Parent]` button opens the parent directory. `F5` toggles
+hidden entries. In Save As, `Tab` switches between the file list and the
+filename field. Listings are bounded to prevent hostile or unexpectedly large
+directories from exhausting memory.
 
-### Batch Send
+Text files preserve their original BOM, encoding, and line endings. If a new
+character cannot be represented in the original legacy encoding, saving stops
+and offers UTF-8 conversion, Save As, or Cancel. If the file changed outside
+TUICON, saving offers Overwrite, Reload, Save As, or Cancel. Opening the same
+canonical file twice selects its existing tab.
 
-Press `Ctrl+S` to open Batch Send. Paste or type a command block, then press `Enter` to queue the complete block. Nothing is sent while composing it.
+Copy/paste always works through TUICON's internal clipboard. When installed,
+`wl-copy`/`wl-paste`, `xclip`, `xsel`, or `pbcopy`/`pbpaste` are executed
+directly without a shell and integrated into the `poll()` loop. If none is
+available or a helper fails, the internal clipboard remains usable.
+`--osc52 on` additionally publishes copies up to 4 KiB through OSC52; TUICON
+does not query or accept clipboard data over OSC52.
 
-### HEX mode
+## Safety notes
 
-Press `F4` to switch to a 16-byte-per-row offset/HEX/ASCII dump and a buffered HEX input field. Enter values such as `48 65 6c 6c 6f`, then press `Enter` to validate and queue them. Whitespace, commas, line breaks, and `0x` prefixes are accepted; invalid characters and odd digit counts are rejected.
+Serial bytes, files, syntax definitions, plugin output, linter output, and
+clipboard data are treated as untrusted and bounded. Native syntax plugins are
+the explicit exception: loading a `.so` runs arbitrary native code in the
+TUICON process. TUICON never scans plugin directories and asks for Trust Once,
+Always trust this exact file identity, or Cancel.
 
-## Capture logging
-
-Press `F6` to configure capture logging for the active terminal tab. `Enter` starts or stops recording to `./tuicon-capture-tab-<id>.log`, created with mode `0600` when possible.
-
-Two formats are available:
-
-- **Text HEX records:** readable `RX` and `TX` records
-- **Raw records:** `R` or `T`, a 32-bit big-endian length, then the exact bytes
-
-Logging is opt-in. Treat capture files as sensitive because serial sessions can contain credentials or proprietary data.
-
-## Device permissions
-
-Do not run TUICON as root merely to open a serial device. Configure normal user access using your distribution’s documented device-permission mechanism (commonly a serial-device group), then reconnect or sign in again if required. The exact group name and rules differ between distributions.
-
-## Safety and design notes
-
-- TUICON does not spawn a shell, change device permissions, or require elevated privileges.
-- Serial data is held in bounded buffers. VT/xterm control sequences are parsed in a bounded internal screen model and can never control the local terminal or its clipboard.
-- The application uses non-blocking serial I/O and restores the local terminal, mouse mode, cursor, and alternate screen on exit.
-- The receive history is bounded. It is intended for live sessions and recent scrollback, not long-term archival; use Capture Log when a full record is needed.
-
-## Current limitations
-
-- Port discovery is limited to `/dev/ttyUSB*`, `/dev/ttyACM*`, and `/dev/ttyS*`; manual path entry is not yet available.
-- Configuration is not persisted between launches and automatic reconnect is not implemented.
-- Unicode combining-character and full grapheme-cluster width handling are not complete yet; unsupported terminal protocols remain safely ignored rather than forwarded to the local terminal.
-- Hardware flow control and modem-line support depend on the OS, USB/serial driver, and device.
+Do not run TUICON as root merely to open a serial device. Configure normal user
+device access using the mechanism documented by your operating system.
 
 ## License
 
-See [LICENSE](LICENSE).
+See [LICENSE](LICENSE). Embedded Unicode data is generated from the Unicode
+Character Database under the Unicode data license noted in the generated
+table.

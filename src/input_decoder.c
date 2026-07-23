@@ -16,6 +16,9 @@ static void tuicon_input_key(TuiconInputDecoder *decoder, TuiconKey key, uint8_t
     TuiconInputEvent event;
     memset(&event, 0, sizeof(event));
     event.type = TUICON_INPUT_KEY; event.key = key; event.byte = byte; event.control = control;
+    if (key == TUICON_KEY_PRINTABLE || key == TUICON_KEY_PASTE) {
+        event.text[0] = byte; event.text_length = 1U; event.codepoint = byte;
+    }
     tuicon_input_push(decoder, event);
 }
 
@@ -23,6 +26,86 @@ static void tuicon_input_key_with_modifiers(TuiconInputDecoder *decoder, TuiconK
     TuiconInputEvent event;
     memset(&event, 0, sizeof(event));
     event.type = TUICON_INPUT_KEY; event.key = key; event.modifiers = modifiers;
+    tuicon_input_push(decoder, event);
+}
+
+static size_t tuicon_input_encode_utf8(uint32_t value, uint8_t output[4]) {
+    if (value > 0x10ffffU || (value >= 0xd800U && value <= 0xdfffU)) return 0U;
+    if (value <= 0x7fU) {
+        output[0] = (uint8_t)value; return 1U;
+    }
+    if (value <= 0x7ffU) {
+        output[0] = (uint8_t)(0xc0U | (value >> 6U));
+        output[1] = (uint8_t)(0x80U | (value & 0x3fU)); return 2U;
+    }
+    if (value <= 0xffffU) {
+        output[0] = (uint8_t)(0xe0U | (value >> 12U));
+        output[1] = (uint8_t)(0x80U | ((value >> 6U) & 0x3fU));
+        output[2] = (uint8_t)(0x80U | (value & 0x3fU)); return 3U;
+    }
+    output[0] = (uint8_t)(0xf0U | (value >> 18U));
+    output[1] = (uint8_t)(0x80U | ((value >> 12U) & 0x3fU));
+    output[2] = (uint8_t)(0x80U | ((value >> 6U) & 0x3fU));
+    output[3] = (uint8_t)(0x80U | (value & 0x3fU)); return 4U;
+}
+
+static TuiconKey tuicon_input_functional_codepoint(uint32_t value) {
+    switch (value) {
+    case 9U: case 57346U: return TUICON_KEY_TAB;
+    case 13U: case 57345U: return TUICON_KEY_ENTER;
+    case 27U: case 57344U: return TUICON_KEY_ESCAPE;
+    case 127U: case 57347U: return TUICON_KEY_BACKSPACE;
+    case 57348U: return TUICON_KEY_INSERT;
+    case 57349U: return TUICON_KEY_DELETE;
+    case 57350U: return TUICON_KEY_LEFT;
+    case 57351U: return TUICON_KEY_RIGHT;
+    case 57352U: return TUICON_KEY_UP;
+    case 57353U: return TUICON_KEY_DOWN;
+    case 57354U: return TUICON_KEY_PAGE_UP;
+    case 57355U: return TUICON_KEY_PAGE_DOWN;
+    case 57356U: return TUICON_KEY_HOME;
+    case 57357U: return TUICON_KEY_END;
+    case 57364U: return TUICON_KEY_F1;
+    case 57365U: return TUICON_KEY_F2;
+    case 57366U: return TUICON_KEY_F3;
+    case 57367U: return TUICON_KEY_F4;
+    case 57368U: return TUICON_KEY_F5;
+    case 57369U: return TUICON_KEY_F6;
+    case 57370U: return TUICON_KEY_F7;
+    case 57371U: return TUICON_KEY_F8;
+    case 57372U: return TUICON_KEY_F9;
+    case 57373U: return TUICON_KEY_F10;
+    case 57374U: return TUICON_KEY_F11;
+    case 57375U: return TUICON_KEY_F12;
+    default: return TUICON_KEY_UNKNOWN;
+    }
+}
+
+static void tuicon_input_codepoint(TuiconInputDecoder *decoder, uint32_t value,
+                                   unsigned modifiers) {
+    TuiconInputEvent event;
+    TuiconKey functional = tuicon_input_functional_codepoint(value);
+    memset(&event, 0, sizeof(event));
+    event.type = TUICON_INPUT_KEY; event.modifiers = modifiers;
+    if ((modifiers & TUICON_MODIFIER_CTRL) != 0U && value <= 0x7fU) {
+        uint32_t upper = value >= (uint32_t)'a' && value <= (uint32_t)'z' ?
+                         value - ((uint32_t)'a' - (uint32_t)'A') : value;
+        if (upper >= (uint32_t)'@' && upper <= (uint32_t)'_') {
+            event.key = TUICON_KEY_CONTROL;
+            event.control = (int)(upper & 0x1fU);
+            tuicon_input_push(decoder, event); return;
+        }
+    }
+    if (functional != TUICON_KEY_UNKNOWN) {
+        event.key = functional; tuicon_input_push(decoder, event); return;
+    }
+    event.text_length = (uint8_t)tuicon_input_encode_utf8(value, event.text);
+    if (event.text_length == 0U) {
+        event.key = TUICON_KEY_UNKNOWN;
+    } else {
+        event.key = TUICON_KEY_PRINTABLE; event.byte = event.text[0];
+        event.codepoint = value;
+    }
     tuicon_input_push(decoder, event);
 }
 
@@ -85,7 +168,7 @@ static TuiconKey tuicon_input_tilde_key(unsigned parameter) {
 }
 
 static bool tuicon_input_csi_key(TuiconInputDecoder *decoder) {
-    unsigned parameters[2] = { 0U, 0U };
+    unsigned parameters[3] = { 0U, 0U, 0U };
     size_t index = 2U, parameter_count = 1U;
     uint8_t final;
     TuiconKey key = TUICON_KEY_UNKNOWN;
@@ -98,8 +181,24 @@ static bool tuicon_input_csi_key(TuiconInputDecoder *decoder) {
         if (byte >= '0' && byte <= '9') {
             if (parameters[parameter_count - 1U] > (UINT_MAX - (unsigned)(byte - '0')) / 10U) return false;
             parameters[parameter_count - 1U] = parameters[parameter_count - 1U] * 10U + (unsigned)(byte - '0');
-        } else if (byte == ';' && parameter_count < sizeof(parameters) / sizeof(parameters[0])) parameter_count++;
+        } else if (byte == ';' &&
+                   parameter_count < sizeof(parameters) / sizeof(parameters[0])) {
+            parameter_count++;
+        }
         else return false;
+    }
+    if (final == 'u' && parameter_count <= 2U && parameters[0] > 0U) {
+        tuicon_input_codepoint(
+            decoder, parameters[0],
+            parameter_count > 1U ?
+            tuicon_input_modifiers(parameters[1]) : TUICON_MODIFIER_NONE);
+        return true;
+    }
+    if (final == '~' && parameter_count == 3U &&
+        parameters[0] == 27U && parameters[2] > 0U) {
+        tuicon_input_codepoint(decoder, parameters[2],
+                               tuicon_input_modifiers(parameters[1]));
+        return true;
     }
     switch (final) {
     case 'A': key = TUICON_KEY_UP; break;
@@ -195,7 +294,7 @@ void tuicon_input_feed(TuiconInputDecoder *decoder, const uint8_t *data, size_t 
         if (byte >= 0x20U && byte != 0x7fU) tuicon_input_key(decoder, TUICON_KEY_PRINTABLE, byte, 0);
         else if (byte == '\r' || byte == '\n') tuicon_input_key(decoder, TUICON_KEY_ENTER, 0U, 0);
         else if (byte == '\t') tuicon_input_key(decoder, TUICON_KEY_TAB, 0U, 0);
-        else if (byte == 0x7fU || byte == 0x08U) tuicon_input_key(decoder, TUICON_KEY_BACKSPACE, 0U, 0);
+        else if (byte == 0x7fU) tuicon_input_key(decoder, TUICON_KEY_BACKSPACE, 0U, 0);
         else if (byte > 0U && byte < 0x20U) tuicon_input_key(decoder, TUICON_KEY_CONTROL, 0U, (int)byte);
         else tuicon_input_key(decoder, TUICON_KEY_UNKNOWN, byte, 0);
     }

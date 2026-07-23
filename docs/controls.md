@@ -1,0 +1,101 @@
+# Controls
+
+## Workspace
+
+- With no operands, TUICON starts with a new text editor
+- `Ctrl+T`: new serial tab
+- `Ctrl+N`: new text tab
+- `+`: choose a new Serial, Text, or HEX tab
+- `F7`: rename active tab
+- `F8` / `F9`: previous / next tab
+- Wheel over the tab bar: previous / next tab
+- `Ctrl+W`: close active tab
+- `Ctrl+Q`: quit
+- `Ctrl+R`: force complete redraw
+
+The maximum is 32 tabs across all types. Inactive serial tabs continue to
+receive and transmit data. Tab labels grow with their titles up to a bounded
+width; longer titles are shortened with `...` while the close `x` remains
+visible.
+
+## Serial tabs
+
+- `F1`: help
+- `F2`: Ports
+- `F3`: Serial Settings
+- `F4`: buffered serial HEX view/input
+- `F5`: refresh while Ports is open
+- `F6`: Capture Log
+- `Ctrl+O`: connect/disconnect
+- `Ctrl+S`: Batch Send
+- `Ctrl+C` / `Ctrl+V`: copy selection / send clipboard
+- `Ctrl+K` or `Ctrl+L`: clear RX view
+- `PageUp`, `PageDown`, wheel: scroll
+- `End`: live follow
+
+`F1`-`F9` are always application actions. Other terminal keys are encoded for
+the peer, including xterm modifier sequences, CSI-u, modifyOtherKeys, cursor
+application mode, bracketed paste content, and `F10`-`F12`.
+
+## Text editor
+
+- Arrows: move by grapheme or visual line
+- `Ctrl+Left` / `Ctrl+Right`: move by word
+- `Home` / `End`: line start/end
+- `Ctrl+Home` / `Ctrl+End`: document start/end
+- `PageUp` / `PageDown`: page movement
+- Add `Shift` to movement: extend selection
+- Drag: select; double-click: word; triple-click: line
+- `Ctrl+A/X/C/V`: select all, cut, copy, paste
+- `Ctrl+Z` / `Ctrl+Y`: undo/redo
+- `Ctrl+S`: save
+- `Ctrl+Shift+S`: Save As on terminals that report the modifier
+- `Ctrl+O`: open
+- `Ctrl+F`: find; `Ctrl+H`: find/replace
+- `Ctrl+G`: go to one-based line
+- `Tab` / `Shift+Tab`: indent/unindent
+- `Insert`: insert/overwrite
+- `F5`: line numbers
+- `F6`: lint; `Shift+F6` / `Alt+F6`: next/previous diagnostic
+- `F10`: editor settings, syntax choice, and syntax extension loaders
+- `Ctrl+P`: command palette
+
+The mouse wheel scrolls the document viewport independently from the editing
+cursor, so text away from the cursor can be inspected without moving it.
+Typing or using a cursor-movement key returns the viewport to the cursor.
+
+The command palette accepts `open`, `save`, `save-as`, `lines`, `lint`, `find`,
+`goto`, `settings`, `load-syntax-definition`, `load-syntax-plugin`, and
+`syntax:<id|auto|none>`.
+
+Editor Settings uses Up/Down, Home/End, wheel, or click to select an item and
+Enter/click to apply it. It controls line numbers, auto-indent,
+insert/overwrite mode, syntax selection, and loading declarative or native
+syntax extensions. Native loading always stops at an explicit trust warning
+before the shared object is executed.
+
+## HEX editor
+
+The same save, selection, clipboard, undo, find, and tab controls apply.
+`Tab`/`Shift+Tab` switches HEX nibble and ASCII focus. Go-to accepts decimal or
+`0x` offsets. Search accepts ASCII text or raw bytes prefixed with `hex:`, for
+example `hex: DE AD BE EF`.
+
+## Modals and mouse
+
+`Esc` cancels a modal. Dirty-close uses Save/Discard/Cancel. File conflicts use
+Overwrite/Reload/Save As/Cancel. Encoding failures use Convert to UTF-8/Save
+As/Cancel.
+
+The Open/Save As/Load browser supports arrows, Home/End, PageUp/PageDown,
+wheel, click selection, and type-to-select by filename prefix. Enter or Right
+opens a selected directory. Backspace, Left, `Alt+Up`, `Ctrl+U`, or
+`[.. Parent]` opens the parent directory. `F5` toggles hidden files. Save As
+uses `Tab`/`Shift+Tab` to switch between the list and filename field.
+
+Mouse actions cover tabs, top-bar commands, text/byte selection, drag
+autoscroll, scrolling, and diagnostic navigation. Every primary mouse action
+also has a keyboard route.
+
+OSC52 clipboard publication is off by default. Start TUICON with `--osc52 on`
+only when the host terminal and its trust boundary are understood.

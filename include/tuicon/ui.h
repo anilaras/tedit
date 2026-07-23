@@ -11,16 +11,24 @@
 
 typedef struct TuiconRect { int x; int y; int width; int height; } TuiconRect;
 enum {
-    TUICON_UI_TAB_CAPACITY = 8, TUICON_TAB_TITLE_CAPACITY = 25, TUICON_UI_CLIPBOARD_CAPACITY = 4096,
+    TUICON_UI_TAB_CAPACITY = 32, TUICON_TAB_TITLE_CAPACITY = 49, TUICON_UI_CLIPBOARD_CAPACITY = 4096,
     TUICON_UI_SETTING_COUNT = 8
 };
-typedef struct TuiconTabLabel { const char *title; bool connected; } TuiconTabLabel;
+typedef struct TuiconTabLabel {
+    const char *title;
+    bool connected;
+    bool dirty;
+    char kind_marker;
+} TuiconTabLabel;
 typedef enum TuiconFocus { TUICON_FOCUS_PORTS, TUICON_FOCUS_TERMINAL, TUICON_FOCUS_CONNECTION,
                            TUICON_FOCUS_EDITOR, TUICON_FOCUS_SEND, TUICON_FOCUS_STATUS, TUICON_FOCUS_COUNT } TuiconFocus;
 typedef enum TuiconViewMode { TUICON_VIEW_ASCII, TUICON_VIEW_HEX, TUICON_VIEW_MIXED } TuiconViewMode;
 typedef struct TuiconLayout {
     TuiconRect ports, terminal, connection, editor, send_button, status, tab_bar, tab_new;
     TuiconRect top_ports, top_settings, top_hex, top_refresh, top_log, ports_popup, settings_popup, settings_choice_popup, custom_baud_popup;
+    TuiconRect editor_top_open, editor_top_save_as, editor_top_find;
+    TuiconRect editor_top_lines, editor_top_lint, editor_top_settings;
+    TuiconRect editor_top_help;
     TuiconRect tabs[TUICON_UI_TAB_CAPACITY];
     bool compact;
     bool too_small;
@@ -40,6 +48,8 @@ typedef struct TuiconUi {
     bool custom_baud_open;
     bool rename_open;
     bool close_confirm_open;
+    bool new_tab_menu_open;
+    bool suppress_cursor;
     bool wrap_text;
     TuiconCursorStyle cursor_style;
     unsigned setting_index;
@@ -91,5 +101,16 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                       const TuiconTerminalEmulator *emulator,
                       const TuiconTabLabel *tabs, size_t tab_count, size_t active_tab);
 void tuicon_ui_set_status(TuiconUi *ui, const char *message);
+void tuicon_ui_text(TuiconRenderer *renderer, int x, int y, int limit, const char *text,
+                    uint8_t foreground, uint8_t background, uint8_t attributes);
+void tuicon_ui_fill(TuiconRenderer *renderer, TuiconRect rectangle, uint8_t foreground,
+                    uint8_t background);
+void tuicon_ui_box(TuiconRenderer *renderer, TuiconRect rectangle, const char *title,
+                   bool focused);
+void tuicon_ui_render_tabs(TuiconUi *ui, TuiconRenderer *renderer, const TuiconTabLabel *tabs,
+                           size_t tab_count, size_t active_tab);
+void tuicon_ui_render_new_tab_menu(const TuiconUi *ui, TuiconRenderer *renderer);
+TuiconAction tuicon_ui_new_tab_menu_action(TuiconUi *ui,
+                                           const TuiconInputEvent *event);
 
 #endif

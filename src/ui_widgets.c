@@ -1,4 +1,5 @@
 #include "tuicon/ui.h"
+#include "tuicon/unicode.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -9,7 +10,12 @@ enum {
     TUICON_COLOR_PANEL_BG = 40, TUICON_COLOR_STATUS_BG = 46
 };
 
-enum { TUICON_SETTING_OPTION_CAPACITY = 32 };
+enum {
+    TUICON_SETTING_OPTION_CAPACITY = 32,
+    TUICON_TAB_MAX_WIDTH = 32,
+    TUICON_TAB_FIXED_WIDTH = 7,
+    TUICON_TAB_ELLIPSIS_WIDTH = 3
+};
 
 enum {
     TUICON_BOX_HORIZONTAL = 0x2500U, TUICON_BOX_VERTICAL = 0x2502U,
@@ -52,25 +58,54 @@ static size_t tuicon_ui_utf8_decode(const uint8_t *text, size_t length, uint32_t
     return 1U;
 }
 
-static void tuicon_ui_text(TuiconRenderer *renderer, int x, int y, int limit, const char *text,
-                           uint8_t foreground, uint8_t background, uint8_t attributes) {
+void tuicon_ui_text(TuiconRenderer *renderer, int x, int y, int limit, const char *text,
+                    uint8_t foreground, uint8_t background, uint8_t attributes) {
     const uint8_t *bytes = (const uint8_t *)text;
     size_t index = 0U, length;
     int column = 0;
     if (text == NULL || limit <= 0) return;
     length = strlen(text);
     while (index < length && column < limit) {
-        uint32_t glyph;
-        size_t consumed = tuicon_ui_utf8_decode(bytes + index, length - index, &glyph);
-        if (consumed == 0U) return;
-        tuicon_renderer_put(renderer, x + column, y, glyph, foreground, background, attributes);
-        index += consumed;
-        column++;
+        TuiconUtf8Codepoint first =
+            tuicon_utf8_decode(bytes + index, length - index);
+        size_t next;
+        int width;
+        if (!first.valid || first.value < 0x20U ||
+            (first.value >= 0x7fU && first.value <= 0x9fU)) {
+            tuicon_renderer_put(renderer, x + column, y, '.',
+                                foreground, background, attributes);
+            index += first.length > 0U ? first.length : 1U;
+            column++;
+            continue;
+        }
+        next = tuicon_utf8_next_grapheme(bytes, length, index);
+        if (next <= index || next - index > TUICON_CELL_UTF8_CAPACITY) {
+            tuicon_renderer_put(renderer, x + column, y, 0xfffdU,
+                                foreground, background, attributes);
+            index = next > index ? next : index + first.length;
+            column++;
+            continue;
+        }
+        width = tuicon_utf8_grapheme_width(bytes + index, next - index);
+        if (width < 1) width = 1;
+        if (width > 2 || width > limit - column) break;
+        if (next - index == 1U && bytes[index] <= 0x7eU) {
+            tuicon_renderer_put(renderer, x + column, y, bytes[index],
+                                foreground, background, attributes);
+        } else {
+            if (!tuicon_renderer_put_utf8(
+                    renderer, x + column, y, bytes + index, next - index, width,
+                    foreground, background, attributes)) {
+                return;
+            }
+        }
+        index = next;
+        column += width;
     }
 }
 
-static void tuicon_ui_fill(TuiconRenderer *renderer, TuiconRect rectangle, uint8_t foreground,
-                           uint8_t background) {
+void tuicon_ui_fill(TuiconRenderer *renderer, TuiconRect rectangle, uint8_t foreground,
+                    uint8_t background) {
     int x, y;
     for (y = rectangle.y; y < rectangle.y + rectangle.height; y++) {
         for (x = rectangle.x; x < rectangle.x + rectangle.width; x++) {
@@ -79,8 +114,8 @@ static void tuicon_ui_fill(TuiconRenderer *renderer, TuiconRect rectangle, uint8
     }
 }
 
-static void tuicon_ui_box(TuiconRenderer *renderer, TuiconRect rectangle, const char *title,
-                          bool focused) {
+void tuicon_ui_box(TuiconRenderer *renderer, TuiconRect rectangle, const char *title,
+                   bool focused) {
     int x, y;
     uint8_t foreground = focused ? TUICON_COLOR_CYAN : TUICON_COLOR_MUTED;
     uint8_t attributes = focused ? TUICON_ATTR_BOLD : TUICON_ATTR_NONE;
@@ -374,26 +409,120 @@ static unsigned tuicon_ui_terminal_modifier_code(unsigned modifiers) {
     return code;
 }
 
-static void tuicon_ui_render_tabs(TuiconUi *ui, TuiconRenderer *renderer, const TuiconTabLabel *tabs,
-                                  size_t tab_count, size_t active_tab) {
-    int x, right, new_button_x;
+static int tuicon_ui_text_prefix_columns(const char *text, int limit,
+                                         size_t *byte_length) {
+    const uint8_t *bytes = (const uint8_t *)text;
+    size_t index = 0U, length;
+    int columns = 0;
+    if (byte_length != NULL) *byte_length = 0U;
+    if (text == NULL || limit <= 0) return 0;
+    length = strlen(text);
+    while (index < length && columns < limit) {
+        TuiconUtf8Codepoint first =
+            tuicon_utf8_decode(bytes + index, length - index);
+        size_t next;
+        int width;
+        if (!first.valid || first.value < 0x20U ||
+            (first.value >= 0x7fU && first.value <= 0x9fU)) {
+            index += first.length > 0U ? first.length : 1U;
+            columns++;
+            continue;
+        }
+        next = tuicon_utf8_next_grapheme(bytes, length, index);
+        if (next <= index || next - index > TUICON_CELL_UTF8_CAPACITY) {
+            index = next > index ? next : index + first.length;
+            columns++;
+            continue;
+        }
+        width = tuicon_utf8_grapheme_width(bytes + index, next - index);
+        if (width < 1) width = 1;
+        if (width > 2 || width > limit - columns) break;
+        index = next;
+        columns += width;
+    }
+    if (byte_length != NULL) *byte_length = index;
+    return columns;
+}
+
+static int tuicon_ui_tab_label_width(const TuiconTabLabel *tab) {
+    int title_width;
+    if (tab == NULL || tab->title == NULL) return 0;
+    title_width = tuicon_ui_text_prefix_columns(
+        tab->title, TUICON_TAB_MAX_WIDTH, NULL);
+    if (title_width > TUICON_TAB_MAX_WIDTH - TUICON_TAB_FIXED_WIDTH) {
+        title_width = TUICON_TAB_MAX_WIDTH - TUICON_TAB_FIXED_WIDTH;
+    }
+    return title_width + TUICON_TAB_FIXED_WIDTH;
+}
+
+static void tuicon_ui_render_tab_label(
+    TuiconRenderer *renderer, TuiconRect rectangle,
+    const TuiconTabLabel *tab, bool active) {
+    char prefix[5];
+    char state = tab->dirty ? '!' : tab->connected ? '*' : ' ';
+    char kind = tab->kind_marker != '\0' ? tab->kind_marker : 'S';
+    uint8_t background =
+        active ? TUICON_COLOR_STATUS_BG : TUICON_COLOR_BLUE_BG;
+    uint8_t attributes = active ? TUICON_ATTR_BOLD : TUICON_ATTR_NONE;
+    int title_limit = rectangle.width - TUICON_TAB_FIXED_WIDTH;
+    int title_width;
+    (void)snprintf(prefix, sizeof(prefix), "[%c%c ", kind, state);
+    tuicon_ui_fill(renderer, rectangle, TUICON_COLOR_TEXT, background);
+    tuicon_ui_text(renderer, rectangle.x, rectangle.y, 4, prefix,
+                   TUICON_COLOR_TEXT, background, attributes);
+    if (title_limit > 0) {
+        title_width = tuicon_ui_text_prefix_columns(
+            tab->title, TUICON_TAB_MAX_WIDTH, NULL);
+        if (title_width <= title_limit) {
+            tuicon_ui_text(renderer, rectangle.x + 4, rectangle.y,
+                           title_limit, tab->title, TUICON_COLOR_TEXT,
+                           background, attributes);
+        } else if (title_limit >= TUICON_TAB_ELLIPSIS_WIDTH) {
+            int prefix_limit =
+                title_limit - TUICON_TAB_ELLIPSIS_WIDTH;
+            int used = tuicon_ui_text_prefix_columns(
+                tab->title, prefix_limit, NULL);
+            tuicon_ui_text(renderer, rectangle.x + 4, rectangle.y,
+                           prefix_limit, tab->title, TUICON_COLOR_TEXT,
+                           background, attributes);
+            tuicon_ui_text(
+                renderer, rectangle.x + 4 + used, rectangle.y,
+                TUICON_TAB_ELLIPSIS_WIDTH, "...", TUICON_COLOR_TEXT,
+                background, attributes);
+        }
+    }
+    if (rectangle.width >= TUICON_TAB_FIXED_WIDTH) {
+        tuicon_ui_text(renderer, rectangle.x + rectangle.width - 3,
+                       rectangle.y, 3, " x]", TUICON_COLOR_TEXT,
+                       background, attributes);
+    }
+    if ((tab->connected || tab->dirty) && rectangle.width > 3) {
+        tuicon_renderer_put(
+            renderer, rectangle.x + 2, rectangle.y, (uint32_t)state,
+            tab->dirty ? TUICON_COLOR_YELLOW : TUICON_COLOR_GREEN,
+            background, attributes);
+    }
+}
+
+void tuicon_ui_render_tabs(TuiconUi *ui, TuiconRenderer *renderer, const TuiconTabLabel *tabs,
+                           size_t tab_count, size_t active_tab) {
+    int capacity, required = 0, x, right, new_button_x;
     size_t index, start = 0U;
     if (ui == NULL || renderer == NULL || tabs == NULL || tab_count == 0U) return;
+    if (active_tab >= tab_count) active_tab = tab_count - 1U;
     memset(ui->layout.tabs, 0, sizeof(ui->layout.tabs));
     x = ui->layout.tab_bar.x;
     new_button_x = ui->layout.tab_bar.x + ui->layout.tab_bar.width - 5;
     right = new_button_x - 1;
-    if (active_tab > 0U && tab_count > 1U) {
-        int required = 0;
-        for (index = 0U; index <= active_tab; index++) {
-            size_t title_length = strlen(tabs[index].title);
-            required += (int)(title_length > 14U ? 20U : title_length + 6U);
-        }
-        while (required > right - x && start < active_tab) {
-            size_t title_length = strlen(tabs[start].title);
-            required -= (int)(title_length > 14U ? 20U : title_length + 6U);
-            start++;
-        }
+    capacity = right - x;
+    for (index = 0U; index <= active_tab; index++) {
+        if (index > 0U) required++;
+        required += tuicon_ui_tab_label_width(&tabs[index]);
+    }
+    while (start < active_tab &&
+           required + (start > 0U ? 2 : 0) > capacity) {
+        required -= tuicon_ui_tab_label_width(&tabs[start]) + 1;
+        start++;
     }
     if (start > 0U && x < right) {
         tuicon_ui_text(renderer, x, ui->layout.tab_bar.y, 1, "<", TUICON_COLOR_YELLOW,
@@ -401,26 +530,27 @@ static void tuicon_ui_render_tabs(TuiconUi *ui, TuiconRenderer *renderer, const 
         x += 2;
     }
     for (index = start; index < tab_count && index < TUICON_UI_TAB_CAPACITY; index++) {
-        char label[TUICON_TAB_TITLE_CAPACITY + 8];
-        int result = snprintf(label, sizeof(label), "[%c %s x]", tabs[index].connected ? '*' : ' ', tabs[index].title);
-        int width;
-        if (result < 0) return;
-        width = result;
-        if (width > 20) width = 20;
+        int width = tuicon_ui_tab_label_width(&tabs[index]);
+        bool clipped = false;
         if (x + width > right) {
-            if (x < right) tuicon_ui_text(renderer, x, ui->layout.tab_bar.y, 1, ">", TUICON_COLOR_YELLOW,
-                                           TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
-            break;
+            if (index != active_tab) {
+                if (x < right) {
+                    tuicon_ui_text(renderer, x, ui->layout.tab_bar.y, 1, ">",
+                                   TUICON_COLOR_YELLOW,
+                                   TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
+                }
+                break;
+            }
+            width = right - x;
+            if (width <= 0) break;
+            clipped = true;
         }
         ui->layout.tabs[index] = (TuiconRect){ x, ui->layout.tab_bar.y, width, 1 };
-        tuicon_ui_text(renderer, x, ui->layout.tab_bar.y, width, label,
-                       index == active_tab ? TUICON_COLOR_TEXT : TUICON_COLOR_TEXT,
-                       index == active_tab ? TUICON_COLOR_STATUS_BG : TUICON_COLOR_BLUE_BG,
-                       index == active_tab ? TUICON_ATTR_BOLD : TUICON_ATTR_NONE);
-        if (tabs[index].connected && width > 2) tuicon_renderer_put(renderer, x + 1, ui->layout.tab_bar.y, '*', TUICON_COLOR_GREEN,
-                                                                       index == active_tab ? TUICON_COLOR_STATUS_BG : TUICON_COLOR_BLUE_BG,
-                                                                       index == active_tab ? TUICON_ATTR_BOLD : TUICON_ATTR_NONE);
+        tuicon_ui_render_tab_label(
+            renderer, ui->layout.tabs[index], &tabs[index],
+            index == active_tab);
         x += width + 1;
+        if (clipped) break;
     }
     /* A persistent high-contrast button prevents the add-tab affordance from
      * disappearing behind long tab labels or their overflow indicator. */
@@ -430,11 +560,79 @@ static void tuicon_ui_render_tabs(TuiconUi *ui, TuiconRenderer *renderer, const 
                    TUICON_COLOR_STATUS_BG, TUICON_ATTR_BOLD);
 }
 
+void tuicon_ui_render_new_tab_menu(const TuiconUi *ui, TuiconRenderer *renderer) {
+    TuiconRect modal;
+    if (ui == NULL || renderer == NULL || !ui->new_tab_menu_open) return;
+    modal = (TuiconRect){
+        renderer->columns / 2 - 20, renderer->rows / 2 - 5, 40, 10
+    };
+    if (modal.x < 1) modal.x = 1;
+    if (modal.y < 2) modal.y = 2;
+    if (modal.width > renderer->columns - 2) modal.width = renderer->columns - 2;
+    if (modal.height > renderer->rows - 3) modal.height = renderer->rows - 3;
+    tuicon_ui_box(renderer, modal, " New Tab ", true);
+    tuicon_ui_text(renderer, modal.x + 3, modal.y + 2, modal.width - 6,
+                   "[S] Serial terminal", TUICON_COLOR_CYAN,
+                   TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    tuicon_ui_text(renderer, modal.x + 3, modal.y + 4, modal.width - 6,
+                   "[T] Text editor", TUICON_COLOR_GREEN,
+                   TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    tuicon_ui_text(renderer, modal.x + 3, modal.y + 6, modal.width - 6,
+                   "[H] Binary HEX editor", TUICON_COLOR_YELLOW,
+                   TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    tuicon_ui_text(renderer, modal.x + 3, modal.y + modal.height - 2,
+                   modal.width - 6, "Click an item or press S/T/H; Esc cancels.",
+                   TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+}
+
+TuiconAction tuicon_ui_new_tab_menu_action(TuiconUi *ui,
+                                           const TuiconInputEvent *event) {
+    int columns, rows;
+    TuiconRect modal;
+    if (ui == NULL || event == NULL || !ui->new_tab_menu_open) return ACTION_NONE;
+    if (event->type == TUICON_INPUT_KEY) {
+        if (event->key == TUICON_KEY_ESCAPE) {
+            ui->new_tab_menu_open = false; return ACTION_NONE;
+        }
+        if (event->key == TUICON_KEY_PRINTABLE) {
+            ui->new_tab_menu_open = false;
+            if (event->byte == 's' || event->byte == 'S') return ACTION_NEW_TAB;
+            if (event->byte == 't' || event->byte == 'T') return ACTION_NEW_TEXT_TAB;
+            if (event->byte == 'h' || event->byte == 'H') return ACTION_NEW_HEX_TAB;
+            ui->new_tab_menu_open = true;
+        }
+        return ACTION_NONE;
+    }
+    if (!event->mouse_pressed) return ACTION_NONE;
+    columns = ui->layout.terminal.width + 2;
+    rows = ui->layout.status.y + ui->layout.status.height;
+    modal = (TuiconRect){ columns / 2 - 20, rows / 2 - 5, 40, 10 };
+    if (modal.x < 1) modal.x = 1;
+    if (modal.y < 2) modal.y = 2;
+    if (modal.width > columns - 2) modal.width = columns - 2;
+    if (modal.height > rows - 3) modal.height = rows - 3;
+    if (!tuicon_ui_hit(&modal, event->mouse_x, event->mouse_y)) return ACTION_NONE;
+    ui->new_tab_menu_open = false;
+    if (event->mouse_y >= modal.y + 1 && event->mouse_y <= modal.y + 3) {
+        return ACTION_NEW_TAB;
+    }
+    if (event->mouse_y >= modal.y + 4 && event->mouse_y <= modal.y + 5) {
+        return ACTION_NEW_TEXT_TAB;
+    }
+    if (event->mouse_y >= modal.y + 6 && event->mouse_y <= modal.y + 7) {
+        return ACTION_NEW_HEX_TAB;
+    }
+    ui->new_tab_menu_open = true;
+    return ACTION_NONE;
+}
+
 static TuiconAction tuicon_ui_terminal_event(TuiconUi *ui, const TuiconTerminalEmulator *emulator,
                                               const TuiconInputEvent *event) {
     uint8_t sequence[8];
     if (event->key == TUICON_KEY_PRINTABLE || event->key == TUICON_KEY_PASTE) {
-        tuicon_ui_queue_terminal_input(ui, &event->byte, 1U);
+        tuicon_ui_queue_terminal_input(
+            ui, event->text_length > 0U ? event->text : &event->byte,
+            event->text_length > 0U ? event->text_length : 1U);
     } else if (event->key == TUICON_KEY_ENTER) {
         sequence[0] = '\r'; tuicon_ui_queue_terminal_input(ui, sequence, 1U);
     } else if (event->key == TUICON_KEY_BACKSPACE) {
@@ -498,8 +696,18 @@ void tuicon_ui_set_status(TuiconUi *ui, const char *message) {
 TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTerminalEmulator *emulator,
                                                  const TuiconInputEvent *event) {
     if (ui == NULL || event == NULL) return ACTION_NONE;
+    if (ui->new_tab_menu_open) return tuicon_ui_new_tab_menu_action(ui, event);
     if (event->type == TUICON_INPUT_MOUSE) {
-        if (event->mouse_wheel) return event->mouse_button == 0 ? ACTION_SCROLL_UP : ACTION_SCROLL_DOWN;
+        if (event->mouse_wheel) {
+            if (tuicon_ui_hit(&ui->layout.tab_bar,
+                              event->mouse_x, event->mouse_y)) {
+                return event->mouse_button == 0 ?
+                       ACTION_SWITCH_TAB_PREVIOUS :
+                       ACTION_SWITCH_TAB_NEXT;
+            }
+            return event->mouse_button == 0 ?
+                   ACTION_SCROLL_UP : ACTION_SCROLL_DOWN;
+        }
         if (ui->selection_dragging) {
             ui->selection_mouse_x = event->mouse_x;
             ui->selection_mouse_y = event->mouse_y;
@@ -549,7 +757,9 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
             }
             return ACTION_NONE;
         }
-        if (tuicon_ui_hit(&ui->layout.tab_new, event->mouse_x, event->mouse_y)) return ACTION_NEW_TAB;
+        if (tuicon_ui_hit(&ui->layout.tab_new, event->mouse_x, event->mouse_y)) {
+            return ACTION_NEW_TAB_MENU;
+        }
         for (size_t tab_index = 0U; tab_index < TUICON_UI_TAB_CAPACITY; tab_index++) {
             if (tuicon_ui_hit(&ui->layout.tabs[tab_index], event->mouse_x, event->mouse_y)) {
                 ui->tab_target = (unsigned)tab_index;
@@ -636,6 +846,7 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
         case 12: return ACTION_CLEAR_VIEW;
         case 11: return ACTION_CLEAR_VIEW;
         case 19: return ACTION_TOGGLE_BATCH_SEND;
+        case 14: return ACTION_NEW_TEXT_TAB;
         case 20: return ACTION_NEW_TAB;
         case 23: ui->tab_target = TUICON_UI_TAB_CAPACITY; return ACTION_CLOSE_TAB_REQUEST;
         case 3: return ACTION_COPY_SELECTION;
@@ -816,7 +1027,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                    TUICON_COLOR_BLUE_BG, ui->log_open || ui->focus == TUICON_FOCUS_STATUS ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
     tuicon_ui_text(renderer, ui->layout.top_log.x + ui->layout.top_log.width + 1, ui->layout.top_log.y,
                    renderer->columns - ui->layout.top_log.x - ui->layout.top_log.width - 2,
-                   "[F1 Help] [F7 Name] [F8/F9 Tabs] [Ctrl+T/W]", TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
+                   "[F1 Help] [F7 Name] [F8/F9 Tabs] [Ctrl+N/T/W]", TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
     if (ui->hex_open) (void)snprintf(title, sizeof(title), " %s  [HEX buffered send] ", tabs[active_tab].title);
     else (void)snprintf(title, sizeof(title), " %s  [direct input] ", tabs[active_tab].title);
     tuicon_ui_box(renderer, ui->layout.terminal, title,
@@ -997,8 +1208,13 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 5, modal.width - 4,
                        "Drag terminal text to select. Ctrl+C copies; Ctrl+V sends this tab's selection.", TUICON_COLOR_TEXT,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 6, modal.width - 4,
+                       "Ctrl+N new text editor | Ctrl+T new serial terminal | Ctrl+W close tab",
+                       TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
     }
+    tuicon_ui_render_new_tab_menu(ui, renderer);
     if (ui->ports_open || (ui->settings_open && !ui->custom_baud_open) || ui->log_open || ui->help_open ||
-        ui->close_confirm_open) show_cursor = false;
+        ui->close_confirm_open || ui->new_tab_menu_open) show_cursor = false;
+    if (ui->suppress_cursor) show_cursor = false;
     tuicon_renderer_set_cursor(renderer, show_cursor, cursor_x, cursor_y, ui->cursor_style);
 }

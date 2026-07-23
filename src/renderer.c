@@ -62,8 +62,14 @@ static bool tuicon_renderer_append_cell(char *output, size_t *length, size_t cap
         !tuicon_renderer_append_color(sequence, sizeof(sequence), &used, cell->background, false) ||
         used >= sizeof(sequence) - 1U) return false;
     sequence[used++] = 'm'; sequence[used] = '\0';
-    return tuicon_renderer_append(output, length, capacity, sequence) &&
-           tuicon_renderer_append_utf8(output, length, capacity, cell->glyph, ascii_fallback);
+    if (!tuicon_renderer_append(output, length, capacity, sequence)) return false;
+    if (cell->utf8_length > 0U) {
+        if (*length > capacity || cell->utf8_length > capacity - *length) return false;
+        memcpy(output + *length, cell->utf8, cell->utf8_length);
+        *length += cell->utf8_length;
+        return true;
+    }
+    return tuicon_renderer_append_utf8(output, length, capacity, cell->glyph, ascii_fallback);
 }
 
 bool tuicon_renderer_resize(TuiconRenderer *renderer, int columns, int rows) {
@@ -94,6 +100,7 @@ void tuicon_renderer_clear(TuiconRenderer *renderer, uint32_t foreground, uint32
     for (index = 0U; index < renderer->cell_count; index++) {
         renderer->current[index].glyph = ' '; renderer->current[index].foreground = foreground;
         renderer->current[index].background = background; renderer->current[index].attributes = TUICON_ATTR_NONE;
+        renderer->current[index].utf8_length = 0U; renderer->current[index].display_width = 1U;
     }
 }
 
@@ -103,6 +110,32 @@ void tuicon_renderer_put(TuiconRenderer *renderer, int x, int y, uint32_t glyph,
     index = (size_t)y * (size_t)renderer->columns + (size_t)x;
     renderer->current[index].glyph = glyph; renderer->current[index].foreground = foreground;
     renderer->current[index].background = background; renderer->current[index].attributes = attributes;
+    renderer->current[index].utf8_length = 0U; renderer->current[index].display_width = 1U;
+}
+
+bool tuicon_renderer_put_utf8(TuiconRenderer *renderer, int x, int y,
+                              const uint8_t *utf8, size_t length, int display_width,
+                              uint32_t foreground, uint32_t background, uint8_t attributes) {
+    TuiconCell *cell;
+    size_t index;
+    int continuation;
+    if (renderer == NULL || renderer->current == NULL || utf8 == NULL || length == 0U ||
+        length > TUICON_CELL_UTF8_CAPACITY || display_width < 1 || display_width > 2 ||
+        x < 0 || y < 0 || x >= renderer->columns || y >= renderer->rows ||
+        x + display_width > renderer->columns) return false;
+    index = (size_t)y * (size_t)renderer->columns + (size_t)x;
+    cell = &renderer->current[index];
+    memset(cell, 0, sizeof(*cell));
+    memcpy(cell->utf8, utf8, length); cell->utf8_length = (uint8_t)length;
+    cell->display_width = (uint8_t)display_width; cell->glyph = 0xfffdU;
+    cell->foreground = foreground; cell->background = background; cell->attributes = attributes;
+    for (continuation = 1; continuation < display_width; continuation++) {
+        TuiconCell *next = &renderer->current[index + (size_t)continuation];
+        memset(next, 0, sizeof(*next));
+        next->foreground = foreground; next->background = background;
+        next->attributes = attributes; next->display_width = 0U;
+    }
+    return true;
 }
 
 void tuicon_renderer_set_cursor(TuiconRenderer *renderer, bool visible, int x, int y,
@@ -117,10 +150,14 @@ void tuicon_renderer_set_cursor(TuiconRenderer *renderer, bool visible, int x, i
         index = (size_t)y * (size_t)renderer->columns + (size_t)x;
         cell = &renderer->current[index];
         if (style == TUICON_CURSOR_UNDERLINE) {
-            if (cell->glyph == 0U || cell->glyph == ' ') cell->glyph = '_';
+            if (cell->glyph == 0U) cell->glyph = ' ';
             cell->attributes |= TUICON_ATTR_UNDERLINE;
         } else {
-            if (cell->glyph == 0U || cell->glyph == ' ') {
+            if (cell->glyph == 0U || cell->glyph == ' ' ||
+                (cell->utf8_length == 1U &&
+                 cell->utf8[0] == (uint8_t)' ')) {
+                cell->utf8_length = 0U;
+                cell->display_width = 1U;
                 cell->glyph = 0x2588U;
                 cell->foreground = 97U;
             } else {

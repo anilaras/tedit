@@ -1,0 +1,78 @@
+# Editor and file behavior
+
+Text and HEX tabs share `TuiconDocument`, undo/redo, dirty tracking, clipboard,
+search, and atomic saving.
+
+## Text
+
+Text is represented internally as valid UTF-8. Cursor movement and selection
+use bounded extended grapheme clusters, so combining sequences, emoji ZWJ
+sequences, Indic conjuncts, and regional-indicator flags are not split by
+normal navigation. The status bar reports both grapheme and byte counts for a
+selection.
+
+Line numbers are on by default and local to each tab. `F5`, the top bar, mouse,
+or the `lines` palette command toggles them. The gutter grows with line count.
+
+Newline insertion preserves the document's detected LF, CRLF, or CR style and
+copies indentation. Multi-line Tab/Shift-Tab is one undoable edit.
+
+`Ctrl+F` opens the Find field in every text tab. Enter searches forward from
+the cursor; opening Find again restores the previous query for the next match.
+`Ctrl+H` opens Find/Replace. Search text is kept per tab and may contain UTF-8.
+
+`F1` opens the editor-specific help page. It documents file operations, search
+and replace, selection, cursor movement, editing, tabs, lint, settings, and the
+native-extension trust boundary. `Esc`, `F1`, or Enter closes help.
+
+## Editor settings and extensions
+
+`F10` or the `settings` command-palette entry opens Editor Settings. Up/Down,
+Home/End, the wheel, and the mouse move through the settings; Enter or a click
+applies the selected item. Settings expose per-tab line numbers, auto-indent,
+insert/overwrite mode, syntax selection, declarative syntax loading, and native
+syntax plugin loading.
+
+The syntax selector offers automatic detection, disabled highlighting, the
+built-in C/C++/Python lexers, and any declarative or native definition loaded
+for the process. Declarative `.tuicon-syntax` files are parsed as bounded data.
+Selecting a native `.so` first shows its canonical path and file identity in a
+security warning. Loading occurs only after Trust Once or Always trust this
+exact file; Cancel or `Esc` does not execute it.
+
+## HEX
+
+HEX mode renders an eight-digit offset, sixteen two-digit bytes, and ASCII.
+Printable ASCII and nibble editing are both supported. Insert/overwrite,
+delete, selection, raw clipboard, undo/redo, byte search, and go-to-offset act
+on exact bytes without text conversion.
+
+## Opening and encoding
+
+`Ctrl+O` or `F2` opens TUICON's internal file browser. It starts in the current
+document's directory when possible, otherwise in the process working
+directory. Directories are entered with `Enter` or Right. Backspace, Left,
+`Alt+Up`, `Ctrl+U`, or the `[.. Parent]` button returns to the parent. Typing
+while the list is focused selects the next entry with that filename prefix.
+`F5` toggles hidden entries. Keyboard and mouse routes use the same actions.
+
+Content detection selects text or HEX. ASCII and valid UTF-8 open as UTF-8;
+BOM-marked UTF-8 and UTF-16 LE/BE are decoded explicitly. Other plausible text
+requires an encoding choice; there is no silent locale guess. With `ICONV=1`,
+an explicit iconv encoding such as `ISO-8859-1` can be used.
+
+The original encoding, BOM, and existing line-ending bytes are preserved. If
+legacy encoding cannot represent new text, saving stops before writing and
+offers UTF-8 conversion, Save As, or Cancel.
+
+`Ctrl+Shift+S` or `F3` opens the same browser in Save As mode. `Tab` switches
+between the directory list and filename field. Selecting an existing file
+continues through the normal conflict confirmation; it is never silently
+overwritten.
+
+## Closing and conflicts
+
+Closing a dirty tab or quitting offers Save, Discard, and Cancel. A failed save
+never closes the tab. If device, inode, size, or mtime changed since load/save,
+TUICON offers Overwrite, Reload, Save As, or Cancel. The same canonical file
+cannot be opened in two editor tabs.

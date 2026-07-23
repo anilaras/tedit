@@ -16,6 +16,21 @@ bool test_input_decoder(void) {
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[1;5A\033[24~", strlen("\033[1;5A\033[24~"));
     if (!tuicon_input_next(&decoder, &event) || event.key != TUICON_KEY_UP || event.modifiers != TUICON_MODIFIER_CTRL ||
         !next_key(&decoder, TUICON_KEY_F12)) return false;
+    tuicon_input_feed(
+        &decoder,
+        (const uint8_t *)"\033[115;6u\033[351;1u\033[27;6;83~",
+        strlen("\033[115;6u\033[351;1u\033[27;6;83~"));
+    if (!tuicon_input_next(&decoder, &event) ||
+        event.key != TUICON_KEY_CONTROL || event.control != 19 ||
+        event.modifiers != (TUICON_MODIFIER_CTRL | TUICON_MODIFIER_SHIFT) ||
+        !tuicon_input_next(&decoder, &event) ||
+        event.key != TUICON_KEY_PRINTABLE || event.codepoint != 351U ||
+        event.text_length != 2U || event.text[0] != 0xc5U ||
+        event.text[1] != 0x9fU ||
+        !tuicon_input_next(&decoder, &event) ||
+        event.key != TUICON_KEY_CONTROL || event.control != 19 ||
+        event.modifiers !=
+        (TUICON_MODIFIER_CTRL | TUICON_MODIFIER_SHIFT)) return false;
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[", 2U);
     tuicon_input_feed(&decoder, (const uint8_t *)"[B", 2U);
     if (!next_key(&decoder, TUICON_KEY_F2)) return false;
@@ -23,6 +38,13 @@ bool test_input_decoder(void) {
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[<32;6;4M", strlen("\033[<32;6;4M"));
     if (!tuicon_input_next(&decoder, &event) || event.type != TUICON_INPUT_MOUSE || !event.mouse_motion || event.mouse_x != 5 || event.mouse_y != 3) return false;
     tuicon_input_feed(&decoder, (const uint8_t *)"\033[20", 4U); tuicon_input_feed(&decoder, (const uint8_t *)"0~x\033[201~", strlen("0~x\033[201~")); if (!tuicon_input_next(&decoder, &event) || event.key != TUICON_KEY_PASTE) return false;
+    {
+        static const uint8_t controls[] = { 0x08U, 0x7fU };
+        tuicon_input_feed(&decoder, controls, sizeof(controls));
+        if (!tuicon_input_next(&decoder, &event) ||
+            event.key != TUICON_KEY_CONTROL || event.control != 8 ||
+            !next_key(&decoder, TUICON_KEY_BACKSPACE)) return false;
+    }
     memset(long_input, 'x', sizeof(long_input)); tuicon_input_feed(&decoder, (const uint8_t *)"\033[", 2U); tuicon_input_feed(&decoder, long_input, sizeof(long_input)); tuicon_input_timeout(&decoder);
     while (tuicon_input_next(&decoder, &event)) { }
     return true;

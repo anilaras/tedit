@@ -1,16 +1,98 @@
 #include "tuicon/app.h"
+#include "tuicon/editor_ui.h"
+#include "tuicon/plugin_trust.h"
 
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
-enum { TUICON_POLL_TIMEOUT_MS = 50, TUICON_INPUT_READ_CAPACITY = 4096, TUICON_SCROLL_STEP_BYTES = 32 };
+enum {
+    TUICON_POLL_TIMEOUT_MS = 50, TUICON_INPUT_READ_CAPACITY = 4096,
+    TUICON_SCROLL_STEP_BYTES = 32, TUICON_CLIPBOARD_MAX_BYTES = 64U * 1024U * 1024U
+};
 
 static TuiconTab *tuicon_app_active_tab(TuiconApp *app) {
     return app != NULL && app->active_tab < app->tab_count ? &app->tabs[app->active_tab] : NULL;
+}
+
+static void tuicon_app_unload_plugins(TuiconApp *app) {
+    size_t index;
+    if (app == NULL) return;
+    for (index = 0U; index < app->syntax_plugin_count; index++) {
+        tuicon_syntax_plugin_unload(&app->syntax_plugins[index]);
+    }
+    app->syntax_plugin_count = 0U;
+}
+
+static bool tuicon_app_plugin_identity_same(
+    const TuiconSyntaxPluginIdentity *left,
+    const TuiconSyntaxPluginIdentity *right) {
+    return left->device == right->device && left->inode == right->inode &&
+           left->size == right->size &&
+           left->mtime_seconds == right->mtime_seconds &&
+           left->mtime_nanoseconds == right->mtime_nanoseconds &&
+           strcmp(left->real_path, right->real_path) == 0;
+}
+
+static bool tuicon_app_plugin_confirmation(
+    const TuiconSyntaxPluginIdentity *identity, bool *approved,
+    char *error, size_t error_capacity) {
+    uint8_t answer[64];
+    ssize_t count;
+    bool trusted = false;
+    *approved = false;
+    error[0] = '\0';
+    if (tuicon_plugin_trust_contains(identity, &trusted, error, error_capacity) &&
+        trusted) {
+        *approved = true;
+        return true;
+    }
+    if (!isatty(STDIN_FILENO)) {
+        (void)snprintf(error, error_capacity,
+                       "Native plugin approval requires an interactive terminal.");
+        return false;
+    }
+    (void)fprintf(
+        stderr,
+        "\nTUICON native syntax plugin warning:\n"
+        "  %s\n"
+        "This shared object can execute arbitrary code inside TUICON.\n"
+        "[O] Trust Once  [A] Always trust this exact file identity  [C] Cancel: ",
+        identity->real_path);
+    (void)fflush(stderr);
+    do {
+        count = read(STDIN_FILENO, answer, sizeof(answer));
+    } while (count < 0 && errno == EINTR);
+    if (count <= 0) {
+        (void)snprintf(error, error_capacity, "Native plugin approval was not received.");
+        return false;
+    }
+    {
+        size_t index;
+        uint8_t choice = 0U;
+        for (index = 0U; index < (size_t)count; index++) {
+            if (answer[index] != (uint8_t)' ' && answer[index] != (uint8_t)'\t' &&
+                answer[index] != (uint8_t)'\r' && answer[index] != (uint8_t)'\n') {
+                choice = answer[index]; break;
+            }
+        }
+        if (choice == (uint8_t)'o' || choice == (uint8_t)'O') {
+            *approved = true; return true;
+        }
+        if (choice == (uint8_t)'a' || choice == (uint8_t)'A') {
+            if (!tuicon_plugin_trust_add(identity, error, error_capacity)) return false;
+            *approved = true; return true;
+        }
+        if (choice == (uint8_t)'c' || choice == (uint8_t)'C') return true;
+    }
+    (void)snprintf(error, error_capacity,
+                   "Plugin approval must be Trust Once, Always, or Cancel.");
+    return false;
 }
 
 static bool tuicon_app_resize_emulators(TuiconApp *app) {
@@ -21,7 +103,8 @@ static bool tuicon_app_resize_emulators(TuiconApp *app) {
     rows = app->terminal.rows - 7;
     if (columns <= 0 || rows <= 0) return false;
     for (index = 0U; index < app->tab_count; index++) {
-        if (!tuicon_terminal_emulator_resize(&app->tabs[index].emulator, columns, rows)) return false;
+        if (app->tabs[index].kind == TUICON_TAB_SERIAL &&
+            !tuicon_terminal_emulator_resize(&app->tabs[index].emulator, columns, rows)) return false;
     }
     return true;
 }
@@ -29,6 +112,7 @@ static bool tuicon_app_resize_emulators(TuiconApp *app) {
 static void tuicon_app_copy_ports_to_tab(const TuiconApp *app, TuiconTab *tab) {
     char selected[TUICON_SERIAL_PATH_CAPACITY];
     size_t index;
+    if (app == NULL || tab == NULL || tab->kind != TUICON_TAB_SERIAL) return;
     selected[0] = '\0';
     if (tab->ui.selected_port < tab->ui.port_count) {
         (void)snprintf(selected, sizeof(selected), "%s", tab->ui.ports[tab->ui.selected_port]);
@@ -45,7 +129,7 @@ static bool tuicon_app_tab_init(TuiconApp *app, TuiconTab *tab, unsigned id) {
     int result;
     if (app == NULL || tab == NULL) return false;
     memset(tab, 0, sizeof(*tab));
-    tab->id = id; tab->log_fd = -1;
+    tab->id = id; tab->kind = TUICON_TAB_SERIAL; tab->log_fd = -1;
     result = snprintf(tab->title, sizeof(tab->title), "Terminal %u", id);
     if (result < 0 || (size_t)result >= sizeof(tab->title)) return false;
     tuicon_ui_init(&tab->ui); tuicon_serial_init(&tab->serial);
@@ -58,12 +142,161 @@ static bool tuicon_app_tab_init(TuiconApp *app, TuiconTab *tab, unsigned id) {
     return true;
 }
 
+static const char *tuicon_app_basename(const char *path) {
+    const char *slash;
+    if (path == NULL || path[0] == '\0') return "Untitled";
+    slash = strrchr(path, '/');
+    return slash != NULL && slash[1] != '\0' ? slash + 1 : path;
+}
+
+static void tuicon_app_apply_syntax(TuiconApp *app, TuiconTab *tab) {
+    uint8_t first_line[256];
+    size_t first_length, index;
+    const char *path;
+    if (app == NULL || tab == NULL || tab->kind != TUICON_TAB_TEXT_EDITOR) return;
+    first_length = tuicon_document_line_end(&tab->editor.document, 0U);
+    if (first_length > sizeof(first_line)) first_length = sizeof(first_line);
+    if (first_length > 0U) {
+        (void)tuicon_document_copy(&tab->editor.document, 0U, first_line, first_length);
+    }
+    path = tab->editor.file.has_path ? tab->editor.file.display_path : NULL;
+    tab->editor.syntax_plugin = NULL;
+    for (index = 0U; index < app->syntax_plugin_count; index++) {
+        if (tuicon_syntax_plugin_matches(&app->syntax_plugins[index], path,
+                                         first_line, first_length)) {
+            tab->editor.syntax_plugin = &app->syntax_plugins[index];
+            tab->editor.syntax_enabled = true;
+            tab->editor.syntax_valid_lines = 0U;
+            tab->editor.syntax_document_state = UINT64_MAX;
+            return;
+        }
+    }
+    for (index = 0U; index < app->syntax_definition_count; index++) {
+        if (tuicon_syntax_definition_matches(&app->syntax_definitions[index], path,
+                                             first_line, first_length)) {
+            tab->editor.syntax = app->syntax_definitions[index];
+            tab->editor.syntax_enabled = true;
+            tab->editor.syntax_valid_lines = 0U;
+            tab->editor.syntax_document_state = UINT64_MAX;
+            return;
+        }
+    }
+    tab->editor.syntax_enabled = tuicon_syntax_detect(path, first_line, first_length,
+                                                       &tab->editor.syntax);
+    tab->editor.syntax_valid_lines = 0U;
+    tab->editor.syntax_document_state = UINT64_MAX;
+}
+
+static bool tuicon_app_set_syntax(TuiconApp *app, TuiconTab *tab,
+                                  const char *name) {
+    size_t index;
+    if (tab->kind != TUICON_TAB_TEXT_EDITOR || name == NULL) return false;
+    tab->editor.syntax_plugin = NULL;
+    if (strcmp(name, "auto") == 0) {
+        tuicon_app_apply_syntax(app, tab); return true;
+    }
+    if (strcmp(name, "none") == 0 || strcmp(name, "off") == 0) {
+        tab->editor.syntax_enabled = false;
+    } else if (strcmp(name, "c") == 0) {
+        tuicon_syntax_builtin_c(&tab->editor.syntax);
+        tab->editor.syntax_enabled = true;
+    } else if (strcmp(name, "cpp") == 0 || strcmp(name, "c++") == 0) {
+        tuicon_syntax_builtin_cpp(&tab->editor.syntax);
+        tab->editor.syntax_enabled = true;
+    } else if (strcmp(name, "python") == 0 || strcmp(name, "py") == 0) {
+        tuicon_syntax_builtin_python(&tab->editor.syntax);
+        tab->editor.syntax_enabled = true;
+    } else {
+        for (index = 0U; index < app->syntax_plugin_count; index++) {
+            if (strcmp(name, app->syntax_plugins[index].id) == 0) {
+                tab->editor.syntax_plugin = &app->syntax_plugins[index];
+                tab->editor.syntax_enabled = true;
+                break;
+            }
+        }
+        if (index == app->syntax_plugin_count) {
+            for (index = 0U; index < app->syntax_definition_count; index++) {
+                if (strcmp(name, app->syntax_definitions[index].id) == 0) {
+                    tab->editor.syntax = app->syntax_definitions[index];
+                    tab->editor.syntax_enabled = true;
+                    break;
+                }
+            }
+            if (index == app->syntax_definition_count) return false;
+        }
+    }
+    tab->editor.syntax_valid_lines = 0U;
+    tab->editor.syntax_document_state = UINT64_MAX;
+    return true;
+}
+
+static bool tuicon_app_editor_tab_init(TuiconTab *tab, unsigned id, TuiconEditorKind kind,
+                                       const uint8_t *text, size_t length, bool dirty) {
+    int result;
+    if (tab == NULL) return false;
+    memset(tab, 0, sizeof(*tab));
+    tab->id = id;
+    tab->kind = kind == TUICON_EDITOR_HEX ? TUICON_TAB_HEX_EDITOR : TUICON_TAB_TEXT_EDITOR;
+    tuicon_ui_init(&tab->ui);
+    tuicon_editor_init(&tab->editor, kind);
+    if (kind == TUICON_EDITOR_TEXT && !tuicon_editor_new_text(&tab->editor, text, length, dirty)) {
+        tuicon_editor_destroy(&tab->editor); return false;
+    }
+    if (kind == TUICON_EDITOR_HEX && !tuicon_document_set(&tab->editor.document, text, length)) {
+        tuicon_editor_destroy(&tab->editor); return false;
+    }
+    result = snprintf(tab->title, sizeof(tab->title), "%s %u",
+                      kind == TUICON_EDITOR_HEX ? "HEX" : "Text", id);
+    if (result < 0 || (size_t)result >= sizeof(tab->title)) {
+        tuicon_editor_destroy(&tab->editor); return false;
+    }
+    (void)snprintf(tab->ui.status, sizeof(tab->ui.status), "Editor ready.");
+    return true;
+}
+
+static bool tuicon_app_file_tab_init(TuiconTab *tab, unsigned id, const char *path,
+                                     const char *encoding, char *error, size_t error_capacity,
+                                     TuiconFileResult *load_result) {
+    TuiconFileResult result;
+    if (!tuicon_app_editor_tab_init(tab, id, TUICON_EDITOR_TEXT, NULL, 0U, false)) return false;
+    result = tuicon_editor_open(&tab->editor, path, encoding, error, error_capacity);
+    if (result == TUICON_FILE_OK) {
+        const char *base = tuicon_app_basename(path);
+        tab->kind = tab->editor.kind == TUICON_EDITOR_HEX ?
+                    TUICON_TAB_HEX_EDITOR : TUICON_TAB_TEXT_EDITOR;
+        (void)snprintf(tab->title, sizeof(tab->title), "%.48s", base);
+    } else if (result == TUICON_FILE_IO_ERROR) {
+        struct stat status;
+        if (stat(path, &status) != 0 && errno == ENOENT &&
+            tuicon_file_prepare_new(path, &tab->editor.file, error, error_capacity) == TUICON_FILE_OK) {
+            const char *base = tuicon_app_basename(path);
+            (void)snprintf(tab->title, sizeof(tab->title), "%.48s", base);
+            result = TUICON_FILE_OK;
+            tuicon_editor_set_status(&tab->editor, "New file; it will be created on save.");
+        }
+    } else if (result == TUICON_FILE_NEEDS_ENCODING) {
+        (void)snprintf(tab->editor.pending_path, sizeof(tab->editor.pending_path), "%s", path);
+        tab->editor.modal = TUICON_EDITOR_MODAL_ENCODING;
+        tab->editor.input[0] = '\0'; tab->editor.input_length = 0U; tab->editor.input_cursor = 0U;
+        (void)snprintf(tab->title, sizeof(tab->title), "%.48s", tuicon_app_basename(path));
+    }
+    if (load_result != NULL) *load_result = result;
+    if (result != TUICON_FILE_OK && result != TUICON_FILE_NEEDS_ENCODING) {
+        tuicon_editor_destroy(&tab->editor); memset(tab, 0, sizeof(*tab)); return false;
+    }
+    return true;
+}
+
 static void tuicon_app_tab_destroy(TuiconTab *tab) {
     if (tab == NULL) return;
-    if (tab->log_fd >= 0) (void)close(tab->log_fd);
-    tab->log_fd = -1; tab->ui.logging_enabled = false;
-    tuicon_serial_destroy(&tab->serial);
-    tuicon_terminal_emulator_destroy(&tab->emulator);
+    if (tab->kind == TUICON_TAB_SERIAL) {
+        if (tab->log_fd >= 0) (void)close(tab->log_fd);
+        tab->log_fd = -1; tab->ui.logging_enabled = false;
+        tuicon_serial_destroy(&tab->serial);
+        tuicon_terminal_emulator_destroy(&tab->emulator);
+    } else {
+        tuicon_editor_destroy(&tab->editor);
+    }
     memset(tab, 0, sizeof(*tab));
 }
 
@@ -269,7 +502,11 @@ static bool tuicon_app_queue_hex(TuiconTab *tab, char *error, size_t error_capac
 static void tuicon_app_refresh_ports(TuiconApp *app) {
     size_t index;
     app->port_count = tuicon_serial_discover(app->ports, TUICON_SERIAL_PORT_CAPACITY);
-    for (index = 0U; index < app->tab_count; index++) tuicon_app_copy_ports_to_tab(app, &app->tabs[index]);
+    for (index = 0U; index < app->tab_count; index++) {
+        if (app->tabs[index].kind == TUICON_TAB_SERIAL) {
+            tuicon_app_copy_ports_to_tab(app, &app->tabs[index]);
+        }
+    }
 }
 
 static void tuicon_app_close_tab(TuiconApp *app, size_t index) {
@@ -281,7 +518,7 @@ static void tuicon_app_close_tab(TuiconApp *app, size_t index) {
     app->tab_count--;
     if (app->active_tab > index) app->active_tab--;
     else if (app->active_tab >= app->tab_count) app->active_tab = app->tab_count - 1U;
-    tuicon_ui_set_status(&tuicon_app_active_tab(app)->ui, "Terminal tab closed.");
+    tuicon_ui_set_status(&tuicon_app_active_tab(app)->ui, "Tab closed.");
 }
 
 static bool tuicon_app_update_selection(TuiconTab *tab, bool begin) {
@@ -307,9 +544,34 @@ static bool tuicon_app_update_selection(TuiconTab *tab, bool begin) {
     return true;
 }
 
+static bool tuicon_app_clipboard_set(TuiconApp *app, const uint8_t *data, size_t length,
+                                     bool is_binary, bool publish_system) {
+    uint8_t *copy;
+    if (app == NULL || (data == NULL && length != 0U) || length > TUICON_CLIPBOARD_MAX_BYTES) {
+        return false;
+    }
+    if (length > app->clipboard.capacity) {
+        copy = realloc(app->clipboard.data, length);
+        if (copy == NULL) return false;
+        app->clipboard.data = copy; app->clipboard.capacity = length;
+    }
+    if (length > 0U) memcpy(app->clipboard.data, data, length);
+    app->clipboard.length = length; app->clipboard.is_binary = is_binary;
+    if (publish_system) {
+        app->clipboard_paste_pending = false;
+        (void)tuicon_system_clipboard_start_copy(&app->system_clipboard,
+                                                 data, length, is_binary);
+        if (app->osc52_enabled) {
+            (void)tuicon_terminal_copy_to_clipboard(
+                &app->terminal, data, length);
+        }
+    }
+    return true;
+}
+
 static void tuicon_app_copy_selection(TuiconApp *app, TuiconTab *tab) {
     size_t length, copied;
-    bool terminal_copied;
+    uint8_t *data;
     if (app == NULL || tab == NULL) return;
     if (!tab->ui.selection_active || tab->ui.selection_end <= tab->ui.selection_start ||
         tab->ui.selection_end > tab->serial.rx.length) {
@@ -317,26 +579,561 @@ static void tuicon_app_copy_selection(TuiconApp *app, TuiconTab *tab) {
         return;
     }
     length = tab->ui.selection_end - tab->ui.selection_start;
-    if (length > sizeof(tab->ui.clipboard)) length = sizeof(tab->ui.clipboard);
-    copied = tuicon_buffer_peek(&tab->serial.rx, tab->ui.selection_start, tab->ui.clipboard, length);
-    tab->ui.clipboard_length = copied;
-    if (copied == 0U) { tuicon_ui_set_status(&tab->ui, "Selected text is no longer available."); return; }
-    terminal_copied = tuicon_terminal_copy_to_clipboard(&app->terminal, tab->ui.clipboard, copied);
-    if (copied < tab->ui.selection_end - tab->ui.selection_start) {
-        tuicon_ui_set_status(&tab->ui, "Selection truncated to 4096 bytes and copied.");
-    } else if (terminal_copied) {
-        tuicon_ui_set_status(&tab->ui, "Selection copied to this tab and the terminal clipboard.");
-    } else {
-        tuicon_ui_set_status(&tab->ui, "Selection copied to this tab.");
+    if (length > TUICON_CLIPBOARD_MAX_BYTES) {
+        tuicon_ui_set_status(&tab->ui, "Selection exceeds the 64 MiB clipboard limit."); return;
     }
+    data = malloc(length);
+    if (data == NULL) { tuicon_ui_set_status(&tab->ui, "Cannot allocate clipboard."); return; }
+    copied = tuicon_buffer_peek(&tab->serial.rx, tab->ui.selection_start, data, length);
+    if (copied == 0U || !tuicon_app_clipboard_set(app, data, copied, true, true)) {
+        free(data); tuicon_ui_set_status(&tab->ui, "Selected text is no longer available."); return;
+    }
+    free(data);
+    tuicon_ui_set_status(&tab->ui, "Selection copied to the TUICON clipboard.");
+}
+
+static void tuicon_app_copy_editor_selection(TuiconApp *app, TuiconTab *tab, bool cut) {
+    uint8_t *data = NULL;
+    size_t length = 0U;
+    if (!tuicon_editor_copy_selection(&tab->editor, &data, &length)) {
+        tuicon_editor_set_status(&tab->editor, "Select text or bytes before copying."); return;
+    }
+    if (!tuicon_app_clipboard_set(app, data, length,
+                                  tab->editor.kind == TUICON_EDITOR_HEX, true)) {
+        free(data); tuicon_editor_set_status(&tab->editor, "Selection exceeds clipboard limits."); return;
+    }
+    free(data);
+    if (cut && !tuicon_editor_delete_selection(&tab->editor)) {
+        tuicon_editor_set_status(&tab->editor, "Selection copied, but could not be deleted."); return;
+    }
+    tuicon_editor_set_status(&tab->editor, cut ? "Selection cut." : "Selection copied.");
+}
+
+static bool tuicon_app_add_text_tab(TuiconApp *app, const uint8_t *text, size_t length,
+                                    bool dirty) {
+    TuiconTab *tab;
+    if (app->tab_count >= TUICON_TAB_CAPACITY) return false;
+    tab = &app->tabs[app->tab_count];
+    if (!tuicon_app_editor_tab_init(tab, app->next_tab_id++, TUICON_EDITOR_TEXT,
+                                    text, length, dirty)) return false;
+    tuicon_app_apply_syntax(app, tab);
+    app->active_tab = app->tab_count++;
+    return true;
+}
+
+static bool tuicon_app_add_hex_tab(TuiconApp *app) {
+    TuiconTab *tab;
+    if (app->tab_count >= TUICON_TAB_CAPACITY) return false;
+    tab = &app->tabs[app->tab_count];
+    if (!tuicon_app_editor_tab_init(tab, app->next_tab_id++,
+                                    TUICON_EDITOR_HEX, NULL, 0U, false)) {
+        return false;
+    }
+    app->active_tab = app->tab_count++;
+    return true;
+}
+
+static bool tuicon_app_find_open_file(TuiconApp *app, const char *path,
+                                      size_t *index) {
+    char target[TUICON_FILE_PATH_CAPACITY];
+    size_t position;
+    if (path == NULL || path[0] == '\0' ||
+        realpath(path, target) == NULL) {
+        return false;
+    }
+    for (position = 0U; position < app->tab_count; position++) {
+        TuiconTab *tab = &app->tabs[position];
+        const char *candidate = NULL;
+        char pending[TUICON_FILE_PATH_CAPACITY];
+        if (tab->kind == TUICON_TAB_SERIAL) continue;
+        if (tab->editor.file.has_path) {
+            candidate = tab->editor.file.real_path;
+        } else if (tab->editor.modal == TUICON_EDITOR_MODAL_ENCODING &&
+                   tab->editor.pending_path[0] != '\0' &&
+                   realpath(tab->editor.pending_path, pending) != NULL) {
+            candidate = pending;
+        }
+        if (candidate != NULL && strcmp(candidate, target) == 0) {
+            if (index != NULL) *index = position;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool tuicon_app_add_file_tab(TuiconApp *app, const char *path, const char *encoding,
+                                    char *error, size_t error_capacity) {
+    TuiconFileResult result;
+    TuiconTab *tab;
+    size_t existing;
+    if (app->tab_count >= TUICON_TAB_CAPACITY) {
+        (void)snprintf(error, error_capacity, "Maximum of %u tabs reached.",
+                       (unsigned)TUICON_TAB_CAPACITY);
+        return false;
+    }
+    if (tuicon_app_find_open_file(app, path, &existing)) {
+        app->active_tab = existing;
+        tuicon_editor_set_status(
+            &app->tabs[existing].editor,
+            "File is already open in this tab.");
+        return true;
+    }
+    tab = &app->tabs[app->tab_count];
+    if (!tuicon_app_file_tab_init(tab, app->next_tab_id++, path, encoding,
+                                  error, error_capacity, &result)) return false;
+    tuicon_app_apply_syntax(app, tab);
+    if (tab->editor.file.has_path &&
+        tuicon_app_find_open_file(app, tab->editor.file.real_path, &existing)) {
+        tuicon_app_tab_destroy(tab); app->active_tab = existing;
+        tuicon_editor_set_status(&app->tabs[existing].editor, "File is already open in this tab.");
+        return true;
+    }
+    app->active_tab = app->tab_count++;
+    return true;
+}
+
+static void tuicon_app_continue_quit(TuiconApp *app) {
+    size_t index;
+    for (index = 0U; index < app->tab_count; index++) {
+        if (app->tabs[index].kind != TUICON_TAB_SERIAL &&
+            tuicon_document_is_dirty(&app->tabs[index].editor.document)) {
+            app->active_tab = index;
+            app->tabs[index].editor.modal = TUICON_EDITOR_MODAL_CLOSE_DIRTY;
+            app->tabs[index].editor.close_after_save = false;
+            return;
+        }
+    }
+    app->should_quit = true;
+}
+
+static bool tuicon_app_parse_size(const char *text, size_t *value) {
+    size_t result = 0U, index;
+    if (text == NULL || value == NULL || text[0] == '\0') return false;
+    for (index = 0U; text[index] != '\0'; index++) {
+        size_t digit;
+        if (text[index] < '0' || text[index] > '9') return false;
+        digit = (size_t)(text[index] - '0');
+        if (result > (SIZE_MAX - digit) / 10U) return false;
+        result = result * 10U + digit;
+    }
+    *value = result; return true;
+}
+
+static bool tuicon_app_parse_offset(const char *text, size_t *value) {
+    size_t result = 0U, index = 0U, base = 10U;
+    if (text == NULL || value == NULL || text[0] == '\0') return false;
+    if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+        base = 16U; index = 2U;
+        if (text[index] == '\0') return false;
+    }
+    for (; text[index] != '\0'; index++) {
+        size_t digit;
+        if (text[index] >= '0' && text[index] <= '9') {
+            digit = (size_t)(text[index] - '0');
+        } else if (base == 16U && text[index] >= 'a' && text[index] <= 'f') {
+            digit = (size_t)(text[index] - 'a') + 10U;
+        } else if (base == 16U && text[index] >= 'A' && text[index] <= 'F') {
+            digit = (size_t)(text[index] - 'A') + 10U;
+        } else {
+            return false;
+        }
+        if (digit >= base || result > (SIZE_MAX - digit) / base) return false;
+        result = result * base + digit;
+    }
+    *value = result; return true;
+}
+
+static void tuicon_app_editor_open_modal(TuiconEditor *editor, TuiconEditorModal modal,
+                                         const char *initial) {
+    size_t length = initial != NULL ? strlen(initial) : 0U;
+    if (length >= sizeof(editor->input)) length = sizeof(editor->input) - 1U;
+    editor->modal = modal;
+    if (length > 0U) memcpy(editor->input, initial, length);
+    editor->input[length] = '\0'; editor->input_length = length; editor->input_cursor = length;
+}
+
+static bool tuicon_app_save_editor(TuiconEditor *editor, bool overwrite, char *error,
+                                   size_t error_capacity) {
+    TuiconFileResult result;
+    if (!editor->file.has_path) {
+        tuicon_editor_set_status(editor, "Choose a destination with Save As.");
+        return false;
+    }
+    result = tuicon_editor_save(editor, overwrite, error, error_capacity);
+    if (result == TUICON_FILE_CONFLICT) {
+        editor->modal = TUICON_EDITOR_MODAL_FILE_CONFLICT;
+    } else if (result == TUICON_FILE_ENCODING_ERROR) {
+        editor->modal = TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR;
+    } else if (result != TUICON_FILE_OK) {
+        tuicon_editor_set_status(editor, error);
+    }
+    return result == TUICON_FILE_OK;
+}
+
+static void tuicon_app_lint_status(TuiconTab *tab) {
+    char message[TUICON_EDITOR_STATUS_CAPACITY];
+    const TuiconLintJob *lint = &tab->editor.lint;
+    switch (lint->state) {
+    case TUICON_LINT_RUNNING:
+        (void)snprintf(message, sizeof(message), "Lint running with %s...",
+                       lint->tool);
+        break;
+    case TUICON_LINT_COMPLETE:
+        (void)snprintf(message, sizeof(message),
+                       "Lint complete: %zu diagnostic%s%s%s.",
+                       lint->diagnostic_count,
+                       lint->diagnostic_count == 1U ? "" : "s",
+                       lint->tool[0] != '\0' ? " using " : "",
+                       lint->tool);
+        break;
+    case TUICON_LINT_TIMED_OUT:
+        (void)snprintf(message, sizeof(message),
+                       "Lint timed out; %zu diagnostic%s retained.",
+                       lint->diagnostic_count,
+                       lint->diagnostic_count == 1U ? "" : "s");
+        break;
+    case TUICON_LINT_FAILED:
+        (void)snprintf(message, sizeof(message),
+                       "External linter failed; %zu built-in diagnostic%s retained.",
+                       lint->diagnostic_count,
+                       lint->diagnostic_count == 1U ? "" : "s");
+        break;
+    case TUICON_LINT_IDLE:
+        (void)snprintf(message, sizeof(message), "Lint is idle.");
+        break;
+    }
+    tuicon_editor_set_status(&tab->editor, message);
+}
+
+static void tuicon_app_open_selected_diagnostic(TuiconTab *tab) {
+    TuiconLintJob *lint = &tab->editor.lint;
+    const TuiconDiagnostic *diagnostic;
+    size_t line;
+    if (lint->diagnostic_count == 0U ||
+        lint->selected_diagnostic >= lint->diagnostic_count) return;
+    diagnostic = &lint->diagnostics[lint->selected_diagnostic];
+    line = diagnostic->line > 0U ? diagnostic->line - 1U : 0U;
+    if (line >= tuicon_document_line_count(&tab->editor.document)) {
+        line = tuicon_document_line_count(&tab->editor.document) - 1U;
+    }
+    tab->editor.cursor = tuicon_editor_offset_for_column(
+        &tab->editor, line,
+        diagnostic->column > 0U ? diagnostic->column - 1U : 0U);
+    tab->editor.preferred_column = SIZE_MAX;
+    tuicon_editor_clear_selection(&tab->editor);
+    (void)snprintf(tab->editor.status, sizeof(tab->editor.status),
+                   "Diagnostic %zu/%zu: %.190s",
+                   lint->selected_diagnostic + 1U, lint->diagnostic_count,
+                   diagnostic->message);
+}
+
+static void tuicon_app_paste_bytes(TuiconApp *app, TuiconTab *tab) {
+    if (app->clipboard.length == 0U) {
+        if (tab->kind == TUICON_TAB_SERIAL) {
+            tuicon_ui_set_status(&tab->ui, "TUICON clipboard is empty.");
+        } else {
+            tuicon_editor_set_status(&tab->editor, "TUICON clipboard is empty.");
+        }
+    } else if (tab->kind == TUICON_TAB_SERIAL) {
+        if (tab->serial.fd < 0) {
+            tuicon_ui_set_status(&tab->ui,
+                                 "Cannot paste: no serial port connected.");
+        } else if (!tuicon_serial_queue(&tab->serial, app->clipboard.data,
+                                        app->clipboard.length)) {
+            tuicon_ui_set_status(&tab->ui, "Transmit queue is full.");
+        } else {
+            tuicon_app_log_bytes(tab, "TX", app->clipboard.data,
+                                 app->clipboard.length);
+            tuicon_ui_set_status(&tab->ui,
+                                 "Clipboard bytes queued for transmission.");
+        }
+    } else if (!tuicon_editor_insert(&tab->editor, app->clipboard.data,
+                                      app->clipboard.length)) {
+        tuicon_editor_set_status(&tab->editor,
+                                 "Clipboard data is not valid for this editor.");
+    } else {
+        tuicon_editor_set_status(&tab->editor, "Clipboard pasted.");
+    }
+}
+
+static TuiconTab *tuicon_app_find_tab_id(TuiconApp *app, unsigned id) {
+    size_t index;
+    for (index = 0U; index < app->tab_count; index++) {
+        if (app->tabs[index].id == id) return &app->tabs[index];
+    }
+    return NULL;
+}
+
+static bool tuicon_app_load_syntax_definition(
+    TuiconApp *app, TuiconTab *tab, const char *path,
+    char *error, size_t error_capacity) {
+    TuiconSyntaxDefinition definition;
+    size_t index;
+    bool replacing = false;
+    if (app == NULL || tab == NULL ||
+        tab->kind != TUICON_TAB_TEXT_EDITOR) return false;
+    if (!tuicon_syntax_definition_load(
+            path, &definition, error, error_capacity)) {
+        return false;
+    }
+    for (index = 0U; index < app->syntax_definition_count; index++) {
+        if (strcmp(app->syntax_definitions[index].id,
+                   definition.id) == 0) {
+            replacing = true;
+            break;
+        }
+    }
+    if (index == app->syntax_definition_count) {
+        if (app->syntax_definition_count >=
+            TUICON_PLUGIN_PATH_CAPACITY) {
+            (void)snprintf(error, error_capacity,
+                           "Syntax definition limit reached (%u).",
+                           (unsigned)TUICON_PLUGIN_PATH_CAPACITY);
+            return false;
+        }
+        app->syntax_definition_count++;
+    }
+    app->syntax_definitions[index] = definition;
+    if (!tuicon_app_set_syntax(app, tab, definition.id)) {
+        (void)snprintf(error, error_capacity,
+                       "Syntax definition loaded but cannot be selected.");
+        return false;
+    }
+    (void)snprintf(
+        tab->editor.status, sizeof(tab->editor.status),
+        replacing ?
+        "Reloaded syntax definition %.31s (%.63s)." :
+        "Loaded syntax definition %.31s (%.63s).",
+        definition.id, definition.name);
+    return true;
+}
+
+static bool tuicon_app_finish_syntax_plugin(
+    TuiconApp *app, bool always_trust,
+    char *error, size_t error_capacity) {
+    TuiconSyntaxPlugin plugin;
+    TuiconTab *owner;
+    size_t index;
+    if (app == NULL || !app->pending_plugin_active) {
+        (void)snprintf(error, error_capacity,
+                       "No native plugin is awaiting approval.");
+        return false;
+    }
+    owner = tuicon_app_find_tab_id(
+        app, app->pending_plugin_owner_id);
+    if (owner == NULL || owner->kind != TUICON_TAB_TEXT_EDITOR) {
+        app->pending_plugin_active = false;
+        (void)snprintf(error, error_capacity,
+                       "The requesting text tab no longer exists.");
+        return false;
+    }
+    if (app->syntax_plugin_count >= TUICON_PLUGIN_PATH_CAPACITY) {
+        (void)snprintf(error, error_capacity,
+                       "Native syntax plugin limit reached (%u).",
+                       (unsigned)TUICON_PLUGIN_PATH_CAPACITY);
+        return false;
+    }
+    memset(&plugin, 0, sizeof(plugin));
+    if (!tuicon_syntax_plugin_load(
+            app->pending_plugin_identity.real_path,
+            &plugin, error, error_capacity)) {
+        return false;
+    }
+    if (!tuicon_app_plugin_identity_same(
+            &app->pending_plugin_identity, &plugin.identity)) {
+        tuicon_syntax_plugin_unload(&plugin);
+        app->pending_plugin_active = false;
+        owner->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        (void)snprintf(
+            error, error_capacity,
+            "Plugin changed after approval; select the file again.");
+        return false;
+    }
+    for (index = 0U; index < app->syntax_plugin_count; index++) {
+        if (strcmp(app->syntax_plugins[index].id, plugin.id) == 0) {
+            tuicon_syntax_plugin_unload(&plugin);
+            (void)snprintf(
+                error, error_capacity,
+                "A native plugin with ID %.31s is already loaded.",
+                app->syntax_plugins[index].id);
+            return false;
+        }
+    }
+    if (always_trust &&
+        !tuicon_plugin_trust_add(
+            &plugin.identity, error, error_capacity)) {
+        tuicon_syntax_plugin_unload(&plugin);
+        return false;
+    }
+    app->syntax_plugins[app->syntax_plugin_count] = plugin;
+    app->syntax_plugin_count++;
+    app->pending_plugin_active = false;
+    owner->editor.modal = TUICON_EDITOR_MODAL_NONE;
+    if (!tuicon_app_set_syntax(app, owner, plugin.id)) {
+        tuicon_editor_set_status(
+            &owner->editor,
+            "Plugin loaded but cannot be selected for this tab.");
+        return true;
+    }
+    (void)snprintf(
+        owner->editor.status, sizeof(owner->editor.status),
+        "Loaded native syntax plugin %.31s (%.63s)%s.",
+        plugin.id, plugin.name,
+        always_trust ? " and saved exact-file trust" : "");
+    return true;
+}
+
+static bool tuicon_app_prepare_syntax_plugin(
+    TuiconApp *app, TuiconTab *tab, const char *path,
+    char *error, size_t error_capacity) {
+    TuiconSyntaxPluginIdentity identity;
+    bool trusted = false;
+    size_t index;
+    if (app == NULL || tab == NULL ||
+        tab->kind != TUICON_TAB_TEXT_EDITOR ||
+        !tuicon_syntax_plugin_inspect(
+            path, &identity, error, error_capacity)) {
+        return false;
+    }
+    for (index = 0U; index < app->syntax_plugin_count; index++) {
+        if (tuicon_app_plugin_identity_same(
+                &identity,
+                &app->syntax_plugins[index].identity)) {
+            char plugin_id[TUICON_SYNTAX_ID_CAPACITY];
+            (void)snprintf(plugin_id, sizeof(plugin_id), "%s",
+                           app->syntax_plugins[index].id);
+            (void)tuicon_app_set_syntax(
+                app, tab, plugin_id);
+            (void)snprintf(
+                tab->editor.status, sizeof(tab->editor.status),
+                "Native syntax plugin %.31s is already loaded.",
+                plugin_id);
+            return true;
+        }
+        if (strcmp(identity.real_path,
+                   app->syntax_plugins[index].identity.real_path) == 0) {
+            (void)snprintf(
+                error, error_capacity,
+                "This plugin path changed after loading; restart TUICON before reloading it.");
+            return false;
+        }
+    }
+    app->pending_plugin_identity = identity;
+    app->pending_plugin_owner_id = tab->id;
+    app->pending_plugin_active = true;
+    (void)snprintf(tab->editor.pending_path,
+                   sizeof(tab->editor.pending_path), "%s",
+                   identity.real_path);
+    error[0] = '\0';
+    if (tuicon_plugin_trust_contains(
+            &identity, &trusted, error, error_capacity) &&
+        trusted) {
+        return tuicon_app_finish_syntax_plugin(
+            app, false, error, error_capacity);
+    }
+    error[0] = '\0';
+    tab->editor.modal = TUICON_EDITOR_MODAL_PLUGIN_TRUST;
+    return true;
+}
+
+static bool tuicon_app_show_file_browser(TuiconApp *app, TuiconTab *tab,
+                                         TuiconFileBrowserMode mode,
+                                         TuiconFileBrowserPurpose purpose,
+                                         char *error, size_t error_capacity) {
+    const char *initial = NULL;
+    const char *untitled;
+    if (app == NULL || tab == NULL || tab->kind == TUICON_TAB_SERIAL) {
+        return false;
+    }
+    if (tab->editor.file.has_path) {
+        initial = tab->editor.file.display_path;
+    } else if (mode == TUICON_FILE_BROWSER_SAVE_AS) {
+        untitled = tab->editor.kind == TUICON_EDITOR_HEX ?
+                   "untitled.bin" : "untitled.txt";
+        initial = untitled;
+    }
+    if (!tuicon_file_browser_open(&app->file_browser, mode, purpose,
+                                  tab->id, initial,
+                                  error, error_capacity)) {
+        tuicon_editor_set_status(
+            &tab->editor,
+            error != NULL && error[0] != '\0' ?
+            error : "Cannot open the file browser.");
+        return false;
+    }
+    tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+    tab->ui.help_open = false;
+    tab->ui.new_tab_menu_open = false;
+    return true;
+}
+
+static void tuicon_app_system_clipboard_result(
+    TuiconApp *app, TuiconClipboardProcessResult result) {
+    TuiconTab *tab;
+    if (result == TUICON_CLIPBOARD_PROCESS_NONE) return;
+    if (!app->clipboard_paste_pending) return;
+    tab = tuicon_app_find_tab_id(app, app->clipboard_paste_tab_id);
+    if (result == TUICON_CLIPBOARD_PROCESS_COMPLETE) {
+        const uint8_t *data;
+        size_t length;
+        data = tuicon_system_clipboard_data(&app->system_clipboard, &length);
+        if (tuicon_app_clipboard_set(app, data, length, false, false) &&
+            tab != NULL) {
+            tuicon_app_paste_bytes(app, tab);
+        } else if (tab != NULL) {
+            if (tab->kind == TUICON_TAB_SERIAL) {
+                tuicon_ui_set_status(&tab->ui,
+                                     "System clipboard exceeds TUICON limits.");
+            } else {
+                tuicon_editor_set_status(
+                    &tab->editor,
+                    "System clipboard exceeds TUICON limits.");
+            }
+        }
+    } else if (tab != NULL) {
+        tuicon_app_paste_bytes(app, tab);
+    }
+    app->clipboard_paste_pending = false;
+    tuicon_system_clipboard_clear_result(&app->system_clipboard);
+    app->needs_redraw = true;
+}
+
+static bool tuicon_app_action_reveals_editor_cursor(TuiconAction action) {
+    return action == ACTION_PASTE_SELECTION ||
+           action == ACTION_EDITOR_INPUT ||
+           action == ACTION_EDITOR_NEWLINE ||
+           action == ACTION_EDITOR_BACKSPACE ||
+           action == ACTION_EDITOR_DELETE ||
+           action == ACTION_EDITOR_MOVE ||
+           action == ACTION_EDITOR_UNDO ||
+           action == ACTION_EDITOR_REDO ||
+           action == ACTION_EDITOR_CUT ||
+           action == ACTION_EDITOR_SELECT_ALL ||
+           action == ACTION_EDITOR_FIND_NEXT ||
+           action == ACTION_EDITOR_REPLACE_CURRENT ||
+           action == ACTION_EDITOR_REPLACE_ALL ||
+           action == ACTION_EDITOR_APPLY_GOTO ||
+           action == ACTION_EDITOR_TAB ||
+           action == ACTION_EDITOR_REVERSE_TAB ||
+           action == ACTION_EDITOR_SET_CURSOR ||
+           action == ACTION_EDITOR_LINT_NEXT ||
+           action == ACTION_EDITOR_LINT_PREVIOUS ||
+           action == ACTION_EDITOR_LINT_SELECT;
 }
 
 static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     TuiconTab *tab = tuicon_app_active_tab(app);
     char error[160];
     if (tab == NULL) return;
+    if (tab->kind != TUICON_TAB_SERIAL &&
+        tuicon_app_action_reveals_editor_cursor(action)) {
+        tab->editor.viewport_detached = false;
+    }
     switch (action) {
-    case ACTION_QUIT: app->should_quit = true; break;
+    case ACTION_QUIT:
+        app->quit_after_dirty = true;
+        tuicon_app_continue_quit(app);
+        break;
     case ACTION_SHOW_HELP: tab->ui.help_open = true; break;
     case ACTION_CLOSE_MODAL: tab->ui.help_open = false; break;
     case ACTION_FOCUS_NEXT: tab->ui.focus = tuicon_app_focus_step(tab, 1); break;
@@ -368,12 +1165,23 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         else if (tab->ui.terminal_input_length == 0U || !tuicon_serial_queue(&tab->serial, tab->ui.terminal_input, tab->ui.terminal_input_length)) tuicon_ui_set_status(&tab->ui, "Transmit queue is full.");
         else tuicon_app_log_bytes(tab, "TX", tab->ui.terminal_input, tab->ui.terminal_input_length);
         tab->ui.terminal_input_length = 0U; break;
-    case ACTION_COPY_SELECTION: tuicon_app_copy_selection(app, tab); break;
+    case ACTION_COPY_SELECTION:
+        if (tab->kind == TUICON_TAB_SERIAL) tuicon_app_copy_selection(app, tab);
+        else tuicon_app_copy_editor_selection(app, tab, false);
+        break;
     case ACTION_PASTE_SELECTION:
-        if (tab->serial.fd < 0) tuicon_ui_set_status(&tab->ui, "Cannot paste: no serial port connected.");
-        else if (tab->ui.clipboard_length == 0U) tuicon_ui_set_status(&tab->ui, "No copied selection in this tab.");
-        else if (!tuicon_serial_queue(&tab->serial, tab->ui.clipboard, tab->ui.clipboard_length)) tuicon_ui_set_status(&tab->ui, "Transmit queue is full.");
-        else { tuicon_app_log_bytes(tab, "TX", tab->ui.clipboard, tab->ui.clipboard_length); tuicon_ui_set_status(&tab->ui, "Copied selection queued for transmission."); }
+        if (tuicon_system_clipboard_start_paste(&app->system_clipboard)) {
+            app->clipboard_paste_pending = true;
+            app->clipboard_paste_tab_id = tab->id;
+            if (tab->kind == TUICON_TAB_SERIAL) {
+                tuicon_ui_set_status(&tab->ui, "Reading the system clipboard...");
+            } else {
+                tuicon_editor_set_status(&tab->editor,
+                                         "Reading the system clipboard...");
+            }
+        } else {
+            tuicon_app_paste_bytes(app, tab);
+        }
         break;
     case ACTION_SELECTION_BEGIN:
         (void)tuicon_app_update_selection(tab, true);
@@ -445,10 +1253,37 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     case ACTION_TOGGLE_FOLLOW: tab->ui.follow = !tab->ui.follow; break;
     case ACTION_TOGGLE_VIEW_MODE: tab->ui.view_mode = (TuiconViewMode)((tab->ui.view_mode + 1) % 3); break;
     case ACTION_FORCE_REDRAW: app->renderer.force_full = true; break;
+    case ACTION_NEW_TAB_MENU:
+        tab->ui.new_tab_menu_open = true;
+        tab->ui.help_open = false;
+        if (tab->kind == TUICON_TAB_SERIAL) {
+            tab->ui.ports_open = false; tab->ui.settings_open = false;
+            tab->ui.log_open = false; tab->ui.hex_open = false;
+            tab->ui.batch_send_open = false;
+        } else {
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        }
+        break;
     case ACTION_NEW_TAB:
-        if (app->tab_count == TUICON_TAB_CAPACITY) tuicon_ui_set_status(&tab->ui, "Maximum of 8 terminal tabs reached.");
+        if (app->tab_count == TUICON_TAB_CAPACITY) tuicon_ui_set_status(&tab->ui, "Maximum of 32 tabs reached.");
         else if (tuicon_app_tab_init(app, &app->tabs[app->tab_count], app->next_tab_id++)) { app->active_tab = app->tab_count++; tuicon_ui_set_status(&tuicon_app_active_tab(app)->ui, "New terminal tab ready. Press F2 to select a port."); }
         else tuicon_ui_set_status(&tab->ui, "Cannot create terminal tab.");
+        break;
+    case ACTION_NEW_TEXT_TAB:
+        if (!tuicon_app_add_text_tab(app, NULL, 0U, false)) {
+            if (tab->kind == TUICON_TAB_SERIAL) tuicon_ui_set_status(&tab->ui, "Cannot create text tab.");
+            else tuicon_editor_set_status(&tab->editor, "Cannot create text tab.");
+        }
+        break;
+    case ACTION_NEW_HEX_TAB:
+        if (!tuicon_app_add_hex_tab(app)) {
+            if (tab->kind == TUICON_TAB_SERIAL) {
+                tuicon_ui_set_status(&tab->ui, "Cannot create HEX editor tab.");
+            } else {
+                tuicon_editor_set_status(&tab->editor,
+                                         "Cannot create HEX editor tab.");
+            }
+        }
         break;
     case ACTION_SWITCH_TAB_PREVIOUS: app->active_tab = app->active_tab == 0U ? app->tab_count - 1U : app->active_tab - 1U; break;
     case ACTION_SWITCH_TAB_NEXT: app->active_tab = (app->active_tab + 1U) % app->tab_count; break;
@@ -456,20 +1291,735 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     case ACTION_CLOSE_TAB_REQUEST:
         if (tab->ui.tab_target < app->tab_count) app->active_tab = tab->ui.tab_target;
         tab = tuicon_app_active_tab(app);
-        if (app->tab_count <= 1U) tuicon_ui_set_status(&tab->ui, "The last terminal tab cannot be closed.");
-        else if (tab->serial.fd >= 0) tab->ui.close_confirm_open = true;
+        if (app->tab_count <= 1U) {
+            if (tab->kind == TUICON_TAB_SERIAL) tuicon_ui_set_status(&tab->ui, "The last tab cannot be closed.");
+            else tuicon_editor_set_status(&tab->editor, "The last tab cannot be closed.");
+        } else if (tab->kind != TUICON_TAB_SERIAL &&
+                   tuicon_document_is_dirty(&tab->editor.document)) {
+            tab->editor.modal = TUICON_EDITOR_MODAL_CLOSE_DIRTY;
+            tab->editor.close_after_save = true;
+        } else if (tab->kind == TUICON_TAB_SERIAL && tab->serial.fd >= 0) {
+            tab->ui.close_confirm_open = true;
+        }
         else tuicon_app_close_tab(app, app->active_tab);
         break;
     case ACTION_CLOSE_TAB_CONFIRM: tuicon_app_close_tab(app, app->active_tab); break;
-    case ACTION_CLOSE_TAB_CANCEL: tab->ui.close_confirm_open = false; tab->ui.rename_open = false; break;
+    case ACTION_CLOSE_TAB_CANCEL:
+        tab->ui.close_confirm_open = false; tab->ui.rename_open = false;
+        if (tab->kind != TUICON_TAB_SERIAL) tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        app->quit_after_dirty = false;
+        break;
     case ACTION_RENAME_TAB:
-        tab->ui.rename_open = true; tab->ui.close_confirm_open = false; tab->ui.hex_open = false; tab->ui.batch_send_open = false;
-        tab->ui.ports_open = false; tab->ui.settings_open = false; tab->ui.settings_choice_open = false;
-        tab->ui.custom_baud_open = false; tab->ui.log_open = false;
-        memcpy(tab->ui.rename, tab->title, sizeof(tab->title)); tab->ui.rename_length = strlen(tab->ui.rename); break;
+        if (tab->kind == TUICON_TAB_SERIAL) {
+            tab->ui.rename_open = true; tab->ui.close_confirm_open = false; tab->ui.hex_open = false; tab->ui.batch_send_open = false;
+            tab->ui.ports_open = false; tab->ui.settings_open = false; tab->ui.settings_choice_open = false;
+            tab->ui.custom_baud_open = false; tab->ui.log_open = false;
+            memcpy(tab->ui.rename, tab->title, sizeof(tab->title)); tab->ui.rename_length = strlen(tab->ui.rename);
+        } else {
+            tuicon_app_editor_open_modal(&tab->editor, TUICON_EDITOR_MODAL_RENAME, tab->title);
+        }
+        break;
     case ACTION_APPLY_TAB_RENAME:
-        if (tab->ui.rename_length == 0U) tuicon_ui_set_status(&tab->ui, "Terminal name cannot be empty.");
-        else { memcpy(tab->title, tab->ui.rename, tab->ui.rename_length + 1U); tab->ui.rename_open = false; tuicon_ui_set_status(&tab->ui, "Terminal tab renamed."); }
+        if (tab->kind == TUICON_TAB_SERIAL) {
+            if (tab->ui.rename_length == 0U) tuicon_ui_set_status(&tab->ui, "Terminal name cannot be empty.");
+            else { memcpy(tab->title, tab->ui.rename, tab->ui.rename_length + 1U); tab->ui.rename_open = false; tuicon_ui_set_status(&tab->ui, "Terminal tab renamed."); }
+        } else if (tab->editor.input_length == 0U) {
+            tuicon_editor_set_status(&tab->editor, "Tab name cannot be empty.");
+        } else {
+            size_t length = tab->editor.input_length;
+            if (length >= sizeof(tab->title)) length = sizeof(tab->title) - 1U;
+            memcpy(tab->title, tab->editor.input, length); tab->title[length] = '\0';
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            tuicon_editor_set_status(&tab->editor, "Tab renamed.");
+        }
+        break;
+    case ACTION_EDITOR_INPUT:
+        {
+            size_t input_index;
+            for (input_index = 0U;
+                 input_index < tab->editor.pending_input_length;
+                 input_index++) {
+                (void)tuicon_editor_input_byte(
+                    &tab->editor, tab->editor.pending_input[input_index]);
+            }
+            tab->editor.pending_input_length = 0U;
+        }
+        break;
+    case ACTION_EDITOR_NEWLINE:
+        if (tab->editor.kind == TUICON_EDITOR_HEX) {
+            tuicon_editor_set_status(&tab->editor, "Use printable ASCII or HEX digits to edit bytes.");
+        } else {
+            (void)tuicon_editor_newline(&tab->editor);
+        }
+        break;
+    case ACTION_EDITOR_BACKSPACE: (void)tuicon_editor_backspace(&tab->editor); break;
+    case ACTION_EDITOR_DELETE: (void)tuicon_editor_delete_forward(&tab->editor); break;
+    case ACTION_EDITOR_MOVE:
+        tuicon_editor_move(&tab->editor, (TuiconEditorMove)tab->editor.pending_target_end,
+                           tab->editor.pending_extend_selection);
+        break;
+    case ACTION_EDITOR_TOGGLE_INSERT:
+        tab->editor.insert_mode = !tab->editor.insert_mode;
+        tuicon_editor_set_status(&tab->editor,
+                                 tab->editor.insert_mode ? "Insert mode." : "Overwrite mode.");
+        break;
+    case ACTION_EDITOR_UNDO:
+        if (!tuicon_editor_undo(&tab->editor)) tuicon_editor_set_status(&tab->editor, "Nothing to undo.");
+        break;
+    case ACTION_EDITOR_REDO:
+        if (!tuicon_editor_redo(&tab->editor)) tuicon_editor_set_status(&tab->editor, "Nothing to redo.");
+        break;
+    case ACTION_EDITOR_CUT: tuicon_app_copy_editor_selection(app, tab, true); break;
+    case ACTION_EDITOR_SELECT_ALL: tuicon_editor_select_all(&tab->editor); break;
+    case ACTION_EDITOR_OPEN:
+        error[0] = '\0';
+        (void)tuicon_app_show_file_browser(
+            app, tab, TUICON_FILE_BROWSER_OPEN,
+            TUICON_FILE_BROWSER_OPEN_DOCUMENT,
+            error, sizeof(error));
+        break;
+    case ACTION_EDITOR_APPLY_OPEN:
+        if (tab->editor.modal == TUICON_EDITOR_MODAL_ENCODING) {
+            char path[TUICON_FILE_PATH_CAPACITY];
+            char encoding[TUICON_FILE_ENCODING_CAPACITY];
+            TuiconFileResult result;
+            (void)snprintf(path, sizeof(path), "%s", tab->editor.pending_path);
+            (void)snprintf(encoding, sizeof(encoding), "%.63s", tab->editor.input);
+            result = tuicon_editor_open(&tab->editor, path, encoding, error, sizeof(error));
+            if (result == TUICON_FILE_OK) {
+                tab->kind = tab->editor.kind == TUICON_EDITOR_HEX ?
+                            TUICON_TAB_HEX_EDITOR : TUICON_TAB_TEXT_EDITOR;
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_apply_syntax(app, tab);
+            } else {
+                tuicon_editor_set_status(&tab->editor, error);
+            }
+        } else {
+            char path[TUICON_FILE_PATH_CAPACITY];
+            (void)snprintf(path, sizeof(path), "%s", tab->editor.input);
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            if (!tuicon_app_add_file_tab(app, path, NULL, error, sizeof(error))) {
+                tuicon_editor_set_status(&tab->editor, error);
+            }
+        }
+        break;
+    case ACTION_EDITOR_SAVE:
+        if (!tab->editor.file.has_path) {
+            error[0] = '\0';
+            (void)tuicon_app_show_file_browser(
+                app, tab, TUICON_FILE_BROWSER_SAVE_AS,
+                TUICON_FILE_BROWSER_SAVE_DOCUMENT,
+                error, sizeof(error));
+        } else {
+            (void)tuicon_app_save_editor(
+                &tab->editor, false, error, sizeof(error));
+        }
+        break;
+    case ACTION_EDITOR_SAVE_AS:
+        if (tab->editor.modal == TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR) {
+            (void)snprintf(tab->editor.pending_encoding,
+                           sizeof(tab->editor.pending_encoding), "UTF-8");
+        } else {
+            tab->editor.pending_encoding[0] = '\0';
+        }
+        tab->editor.has_pending_file = false;
+        error[0] = '\0';
+        (void)tuicon_app_show_file_browser(
+            app, tab, TUICON_FILE_BROWSER_SAVE_AS,
+            TUICON_FILE_BROWSER_SAVE_DOCUMENT,
+            error, sizeof(error));
+        break;
+    case ACTION_EDITOR_APPLY_SAVE_AS:
+        {
+            TuiconFileInfo candidate = tab->editor.file;
+            TuiconFileResult result = tuicon_file_prepare_save_as(
+                tab->editor.input, &candidate, error, sizeof(error));
+            if ((result == TUICON_FILE_OK || result == TUICON_FILE_CONFLICT) &&
+                strcmp(tab->editor.pending_encoding, "UTF-8") == 0) {
+                candidate.encoding_kind = TUICON_FILE_ENCODING_UTF8;
+                candidate.has_bom = false;
+                (void)snprintf(candidate.encoding, sizeof(candidate.encoding),
+                               "UTF-8");
+            }
+            if (result == TUICON_FILE_OK) {
+                bool saved;
+                bool close_after = tab->editor.close_after_save;
+                tab->editor.file = candidate;
+                tab->editor.pending_encoding[0] = '\0';
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                saved = tuicon_app_save_editor(
+                    &tab->editor, false, error, sizeof(error));
+                (void)snprintf(tab->title, sizeof(tab->title), "%.48s",
+                               tuicon_app_basename(tab->editor.file.display_path));
+                tuicon_app_apply_syntax(app, tab);
+                if (saved) {
+                    if (app->quit_after_dirty) {
+                        tuicon_app_continue_quit(app);
+                    } else if (close_after) {
+                        tuicon_app_close_tab(app, app->active_tab);
+                    }
+                }
+            } else if (result == TUICON_FILE_CONFLICT) {
+                tab->editor.pending_file = candidate;
+                tab->editor.has_pending_file = true;
+                tab->editor.modal = TUICON_EDITOR_MODAL_FILE_CONFLICT;
+            } else {
+                tuicon_editor_set_status(&tab->editor, error);
+            }
+        }
+        break;
+    case ACTION_EDITOR_RELOAD:
+        if (tab->editor.file.has_path) {
+            char path[TUICON_FILE_PATH_CAPACITY];
+            char encoding[TUICON_FILE_ENCODING_CAPACITY];
+            TuiconFileResult result;
+            (void)snprintf(path, sizeof(path), "%s",
+                           tab->editor.file.display_path);
+            (void)snprintf(encoding, sizeof(encoding), "%s",
+                           tab->editor.file.encoding);
+            result = tuicon_editor_open(&tab->editor, path, encoding,
+                                        error, sizeof(error));
+            if (result == TUICON_FILE_OK) {
+                tab->kind = tab->editor.kind == TUICON_EDITOR_HEX ?
+                            TUICON_TAB_HEX_EDITOR : TUICON_TAB_TEXT_EDITOR;
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tab->editor.has_pending_file = false;
+                tuicon_app_apply_syntax(app, tab);
+                tuicon_editor_set_status(&tab->editor,
+                                         "Reloaded the file from disk.");
+            } else {
+                tuicon_editor_set_status(&tab->editor, error);
+            }
+        }
+        break;
+    case ACTION_EDITOR_CONVERT_UTF8:
+        tab->editor.file.encoding_kind = TUICON_FILE_ENCODING_UTF8;
+        tab->editor.file.has_bom = false;
+        (void)snprintf(tab->editor.file.encoding,
+                       sizeof(tab->editor.file.encoding), "UTF-8");
+        tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        (void)tuicon_app_save_editor(&tab->editor, false, error, sizeof(error));
+        break;
+    case ACTION_EDITOR_FIND:
+        tuicon_app_editor_open_modal(&tab->editor, TUICON_EDITOR_MODAL_FIND,
+                                     tab->editor.search_is_binary ?
+                                     "hex:" : tab->editor.search);
+        break;
+    case ACTION_EDITOR_FIND_NEXT: (void)tuicon_editor_find_next(&tab->editor, false); break;
+    case ACTION_EDITOR_REPLACE:
+        if (tab->editor.modal == TUICON_EDITOR_MODAL_COMMAND_PALETTE) {
+            if (strcmp(tab->editor.input, "open") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(app, ACTION_EDITOR_OPEN);
+            } else if (strcmp(tab->editor.input, "save") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(app, ACTION_EDITOR_SAVE);
+            } else if (strcmp(tab->editor.input, "save-as") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(app, ACTION_EDITOR_SAVE_AS);
+            } else if (strcmp(tab->editor.input, "settings") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(app, ACTION_EDITOR_SETTINGS);
+            } else if (strcmp(tab->editor.input, "lines") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tab->editor.line_numbers = !tab->editor.line_numbers;
+            } else if (strcmp(tab->editor.input, "find") == 0) {
+                tuicon_app_editor_open_modal(&tab->editor, TUICON_EDITOR_MODAL_FIND,
+                                             tab->editor.search_is_binary ?
+                                             "hex:" : tab->editor.search);
+            } else if (strcmp(tab->editor.input, "goto") == 0) {
+                tuicon_app_editor_open_modal(&tab->editor, TUICON_EDITOR_MODAL_GOTO, "");
+            } else if (strcmp(tab->editor.input, "lint") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(app, ACTION_EDITOR_LINT);
+            } else if (strcmp(
+                           tab->editor.input,
+                           "load-syntax-definition") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(
+                    app, ACTION_EDITOR_LOAD_SYNTAX_DEFINITION);
+            } else if (strcmp(
+                           tab->editor.input,
+                           "load-syntax-plugin") == 0) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                tuicon_app_action(
+                    app, ACTION_EDITOR_LOAD_SYNTAX_PLUGIN);
+            } else if (strncmp(tab->editor.input, "syntax:", 7U) == 0) {
+                char syntax_name[TUICON_SYNTAX_ID_CAPACITY];
+                (void)snprintf(syntax_name, sizeof(syntax_name), "%.31s",
+                               tab->editor.input + 7);
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                if (tuicon_app_set_syntax(app, tab, syntax_name)) {
+                    (void)snprintf(tab->editor.status,
+                                   sizeof(tab->editor.status),
+                                   "Syntax mode: %.31s.", syntax_name);
+                } else {
+                    tuicon_editor_set_status(&tab->editor,
+                                             "Unknown syntax mode.");
+                }
+            } else {
+                tuicon_editor_set_status(&tab->editor, "Unknown command.");
+            }
+        } else {
+            if (tab->editor.kind == TUICON_EDITOR_HEX) {
+                tuicon_editor_set_status(&tab->editor,
+                                         "HEX editor supports byte/ASCII find; replacement is disabled.");
+                break;
+            }
+            tab->editor.modal_field = 0U;
+            tuicon_app_editor_open_modal(&tab->editor, TUICON_EDITOR_MODAL_REPLACE,
+                                         tab->editor.search);
+        }
+        break;
+    case ACTION_EDITOR_REPLACE_CURRENT:
+        if (!tuicon_editor_replace_current(&tab->editor) &&
+            (!tuicon_editor_find_next(&tab->editor, false) ||
+             !tuicon_editor_replace_current(&tab->editor))) {
+            tuicon_editor_set_status(&tab->editor,
+                                     "No matching occurrence was found.");
+        }
+        break;
+    case ACTION_EDITOR_REPLACE_ALL:
+        {
+            char previous_status[TUICON_EDITOR_STATUS_CAPACITY];
+            size_t replaced;
+            (void)snprintf(previous_status, sizeof(previous_status), "%s",
+                           tab->editor.status);
+            replaced = tuicon_editor_replace_all(&tab->editor);
+            if (replaced > 0U) {
+                bool undo_truncated =
+                    strstr(tab->editor.status, "undo-history") != NULL;
+                (void)snprintf(
+                    tab->editor.status, sizeof(tab->editor.status),
+                    undo_truncated ?
+                    "Replaced %zu occurrence%s; undo history was truncated." :
+                    "Replaced %zu occurrence%s.",
+                    replaced, replaced == 1U ? "" : "s");
+            } else if (strcmp(previous_status, tab->editor.status) == 0) {
+                tuicon_editor_set_status(&tab->editor,
+                                         "No matching occurrence was found.");
+            }
+        }
+        break;
+    case ACTION_EDITOR_GOTO:
+        tuicon_app_editor_open_modal(&tab->editor, TUICON_EDITOR_MODAL_GOTO, "");
+        break;
+    case ACTION_EDITOR_APPLY_GOTO:
+        {
+            size_t position;
+            if (!(tab->editor.kind == TUICON_EDITOR_HEX ?
+                  tuicon_app_parse_offset(tab->editor.input, &position) :
+                  tuicon_app_parse_size(tab->editor.input, &position))) {
+                tuicon_editor_set_status(
+                    &tab->editor,
+                    tab->editor.kind == TUICON_EDITOR_HEX ?
+                    "Enter a decimal or 0x-prefixed HEX offset." :
+                    "Enter an unsigned decimal line number.");
+            } else if (tab->editor.kind == TUICON_EDITOR_HEX) {
+                if (position > tab->editor.document.length) {
+                    tuicon_editor_set_status(&tab->editor, "Offset is outside the document.");
+                } else {
+                    tab->editor.cursor = position; tuicon_editor_clear_selection(&tab->editor);
+                    tab->editor.preferred_column = SIZE_MAX;
+                    tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                }
+            } else if (tuicon_editor_goto_line(&tab->editor, position)) {
+                tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            } else {
+                tuicon_editor_set_status(&tab->editor, "Line is outside the document.");
+            }
+        }
+        break;
+    case ACTION_EDITOR_SETTINGS:
+        if (tab->kind != TUICON_TAB_TEXT_EDITOR &&
+            tab->kind != TUICON_TAB_HEX_EDITOR) break;
+        if (tab->editor.modal == TUICON_EDITOR_MODAL_SETTINGS) {
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        } else {
+            tab->ui.help_open = false;
+            tab->editor.modal = TUICON_EDITOR_MODAL_SETTINGS;
+            tab->editor.modal_field = 0U;
+        }
+        break;
+    case ACTION_EDITOR_TOGGLE_AUTO_INDENT:
+        tab->editor.auto_indent = !tab->editor.auto_indent;
+        tuicon_editor_set_status(
+            &tab->editor,
+            tab->editor.auto_indent ?
+            "Auto-indent enabled." : "Auto-indent disabled.");
+        break;
+    case ACTION_EDITOR_SYNTAX_SELECT:
+        if (tab->kind != TUICON_TAB_TEXT_EDITOR) {
+            tuicon_editor_set_status(
+                &tab->editor,
+                "Syntax highlighting is available for text tabs.");
+            break;
+        }
+        tuicon_app_editor_open_modal(
+            &tab->editor, TUICON_EDITOR_MODAL_SYNTAX,
+            tab->editor.syntax_plugin != NULL ?
+            tab->editor.syntax_plugin->id :
+            tab->editor.syntax_enabled &&
+            tab->editor.syntax.id[0] != '\0' ?
+            tab->editor.syntax.id : "none");
+        break;
+    case ACTION_EDITOR_APPLY_SYNTAX:
+        if (tuicon_app_set_syntax(
+                app, tab, tab->editor.input)) {
+            char syntax_name[TUICON_SYNTAX_ID_CAPACITY];
+            (void)snprintf(syntax_name, sizeof(syntax_name),
+                           "%.31s", tab->editor.input);
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            (void)snprintf(
+                tab->editor.status, sizeof(tab->editor.status),
+                "Syntax mode: %s.", syntax_name);
+        } else {
+            tuicon_editor_set_status(
+                &tab->editor,
+                "Unknown syntax mode or extension ID.");
+        }
+        break;
+    case ACTION_EDITOR_LOAD_SYNTAX_DEFINITION:
+        if (tab->kind != TUICON_TAB_TEXT_EDITOR) {
+            tuicon_editor_set_status(
+                &tab->editor,
+                "Syntax definitions can be loaded from text tabs.");
+            break;
+        }
+        error[0] = '\0';
+        (void)tuicon_app_show_file_browser(
+            app, tab, TUICON_FILE_BROWSER_OPEN,
+            TUICON_FILE_BROWSER_SYNTAX_DEFINITION,
+            error, sizeof(error));
+        break;
+    case ACTION_EDITOR_LOAD_SYNTAX_PLUGIN:
+        if (tab->kind != TUICON_TAB_TEXT_EDITOR) {
+            tuicon_editor_set_status(
+                &tab->editor,
+                "Syntax plugins can be loaded from text tabs.");
+            break;
+        }
+        error[0] = '\0';
+        (void)tuicon_app_show_file_browser(
+            app, tab, TUICON_FILE_BROWSER_OPEN,
+            TUICON_FILE_BROWSER_SYNTAX_PLUGIN,
+            error, sizeof(error));
+        break;
+    case ACTION_EDITOR_APPLY_SYNTAX_DEFINITION:
+        error[0] = '\0';
+        tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        if (!tuicon_app_load_syntax_definition(
+                app, tab, tab->editor.input,
+                error, sizeof(error))) {
+            tuicon_editor_set_status(
+                &tab->editor,
+                error[0] != '\0' ? error :
+                "Cannot load syntax definition.");
+        }
+        break;
+    case ACTION_EDITOR_APPLY_SYNTAX_PLUGIN:
+        error[0] = '\0';
+        tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        if (!tuicon_app_prepare_syntax_plugin(
+                app, tab, tab->editor.input,
+                error, sizeof(error))) {
+            tuicon_editor_set_status(
+                &tab->editor,
+                error[0] != '\0' ? error :
+                "Cannot inspect native syntax plugin.");
+        }
+        break;
+    case ACTION_EDITOR_PLUGIN_TRUST_ONCE:
+    case ACTION_EDITOR_PLUGIN_TRUST_ALWAYS:
+        error[0] = '\0';
+        if (!tuicon_app_finish_syntax_plugin(
+                app,
+                action == ACTION_EDITOR_PLUGIN_TRUST_ALWAYS,
+                error, sizeof(error))) {
+            tuicon_editor_set_status(
+                &tab->editor,
+                error[0] != '\0' ? error :
+                "Cannot load native syntax plugin.");
+        }
+        break;
+    case ACTION_EDITOR_PLUGIN_CANCEL:
+        app->pending_plugin_active = false;
+        tab->editor.pending_path[0] = '\0';
+        tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        tuicon_editor_set_status(
+            &tab->editor, "Native plugin loading cancelled.");
+        break;
+    case ACTION_EDITOR_TOGGLE_LINES:
+        tab->editor.line_numbers = !tab->editor.line_numbers;
+        tuicon_editor_set_status(&tab->editor,
+                                 tab->editor.line_numbers ? "Line numbers enabled." :
+                                 "Line numbers disabled.");
+        break;
+    case ACTION_EDITOR_TOGGLE_HEX_COLUMN: (void)tuicon_editor_hex_toggle_column(&tab->editor); break;
+    case ACTION_EDITOR_TAB: (void)tuicon_editor_tab(&tab->editor, false); break;
+    case ACTION_EDITOR_REVERSE_TAB: (void)tuicon_editor_tab(&tab->editor, true); break;
+    case ACTION_EDITOR_SET_CURSOR:
+        if (tab->editor.pending_mouse_selection == 1U) {
+            tuicon_editor_select_word_at(&tab->editor, tab->editor.pending_target);
+        } else if (tab->editor.pending_mouse_selection == 2U) {
+            tuicon_editor_select_line_at(&tab->editor, tab->editor.pending_target_end);
+        } else {
+            if (tab->editor.pending_extend_selection && !tab->editor.selection_active) {
+                tab->editor.anchor = tab->editor.cursor;
+                tab->editor.selection_active = true;
+            }
+            tab->editor.cursor = tab->editor.pending_target;
+            tab->editor.preferred_column = SIZE_MAX;
+            if (!tab->editor.pending_extend_selection) {
+                tab->editor.anchor = tab->editor.cursor;
+                tab->editor.selection_active = false;
+            } else if (tab->editor.cursor == tab->editor.anchor) {
+                tab->editor.selection_active = false;
+            }
+        }
+        break;
+    case ACTION_EDITOR_LINT:
+        if (tab->editor.kind != TUICON_EDITOR_TEXT) {
+            tuicon_editor_set_status(&tab->editor, "Lint is available for text documents.");
+        } else {
+            TuiconSyntaxFlavor flavor = tab->editor.syntax_enabled &&
+                                         tab->editor.syntax_plugin == NULL ?
+                                         tab->editor.syntax.flavor :
+                                         TUICON_SYNTAX_GENERIC;
+            error[0] = '\0';
+            if (!tuicon_lint_start(&tab->editor.lint, &tab->editor.document,
+                                   flavor, error, sizeof(error))) {
+                tuicon_editor_set_status(&tab->editor,
+                                         error[0] != '\0' ? error :
+                                         "Cannot start lint.");
+            } else {
+                tuicon_app_lint_status(tab);
+            }
+        }
+        break;
+    case ACTION_EDITOR_LINT_NEXT:
+        tuicon_lint_select(&tab->editor.lint, 1);
+        tuicon_app_open_selected_diagnostic(tab);
+        break;
+    case ACTION_EDITOR_LINT_PREVIOUS:
+        tuicon_lint_select(&tab->editor.lint, -1);
+        tuicon_app_open_selected_diagnostic(tab);
+        break;
+    case ACTION_EDITOR_LINT_SELECT:
+        if (tab->editor.pending_target < tab->editor.lint.diagnostic_count) {
+            tab->editor.lint.selected_diagnostic = tab->editor.pending_target;
+            tuicon_app_open_selected_diagnostic(tab);
+        }
+        break;
+    case ACTION_EDITOR_DISCARD_CLOSE:
+        tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+        if (app->quit_after_dirty) {
+            tuicon_document_mark_clean(&tab->editor.document);
+            tuicon_app_continue_quit(app);
+        } else {
+            tuicon_app_close_tab(app, app->active_tab);
+        }
+        break;
+    case ACTION_EDITOR_SAVE_CLOSE:
+        if (!tab->editor.file.has_path) {
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            error[0] = '\0';
+            (void)tuicon_app_show_file_browser(
+                app, tab, TUICON_FILE_BROWSER_SAVE_AS,
+                TUICON_FILE_BROWSER_SAVE_DOCUMENT,
+                error, sizeof(error));
+        } else if (tuicon_app_save_editor(
+                       &tab->editor, false, error, sizeof(error))) {
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            if (app->quit_after_dirty) tuicon_app_continue_quit(app);
+            else if (tab->editor.close_after_save) tuicon_app_close_tab(app, app->active_tab);
+        }
+        break;
+    case ACTION_EDITOR_OVERWRITE:
+        if (tab->editor.has_pending_file) {
+            tab->editor.file = tab->editor.pending_file;
+            tab->editor.has_pending_file = false;
+            tab->editor.pending_encoding[0] = '\0';
+            (void)snprintf(tab->title, sizeof(tab->title), "%.48s",
+                           tuicon_app_basename(tab->editor.file.display_path));
+            tuicon_app_apply_syntax(app, tab);
+        }
+        if (tuicon_app_save_editor(&tab->editor, true, error, sizeof(error))) {
+            bool close_after = tab->editor.close_after_save;
+            tab->editor.modal = TUICON_EDITOR_MODAL_NONE;
+            if (app->quit_after_dirty) tuicon_app_continue_quit(app);
+            else if (close_after) tuicon_app_close_tab(app, app->active_tab);
+        }
+        break;
+    case ACTION_FILE_BROWSER_CANCEL:
+        {
+            TuiconTab *owner = tuicon_app_find_tab_id(
+                app, app->file_browser.owner_tab_id);
+            tuicon_file_browser_close(&app->file_browser);
+            if (owner != NULL && owner->kind != TUICON_TAB_SERIAL) {
+                owner->editor.modal = TUICON_EDITOR_MODAL_NONE;
+                owner->editor.pending_encoding[0] = '\0';
+                owner->editor.has_pending_file = false;
+                tuicon_editor_set_status(&owner->editor,
+                                         "File operation cancelled.");
+            }
+        }
+        break;
+    case ACTION_FILE_BROWSER_MOVE:
+        tuicon_file_browser_move(&app->file_browser,
+                                 app->file_browser.pending_move);
+        app->file_browser.pending_move = 0;
+        break;
+    case ACTION_FILE_BROWSER_HOME:
+        tuicon_file_browser_select_home(&app->file_browser);
+        break;
+    case ACTION_FILE_BROWSER_END:
+        tuicon_file_browser_select_end(&app->file_browser);
+        break;
+    case ACTION_FILE_BROWSER_PARENT:
+        error[0] = '\0';
+        if (!tuicon_file_browser_parent(
+                &app->file_browser, error, sizeof(error))) {
+            (void)snprintf(app->file_browser.status,
+                           sizeof(app->file_browser.status), "%s",
+                           error[0] != '\0' ? error :
+                           "Cannot open the parent directory.");
+        }
+        break;
+    case ACTION_FILE_BROWSER_ACTIVATE:
+        {
+            char path[TUICON_FILE_PATH_CAPACITY];
+            TuiconFileBrowserResult browser_result;
+            TuiconFileBrowserMode browser_mode =
+                app->file_browser.mode;
+            TuiconFileBrowserPurpose browser_purpose =
+                app->file_browser.purpose;
+            unsigned owner_id = app->file_browser.owner_tab_id;
+            error[0] = '\0';
+            browser_result = tuicon_file_browser_activate(
+                &app->file_browser, path, error, sizeof(error));
+            if (browser_result == TUICON_FILE_BROWSER_RESULT_ERROR) {
+                (void)snprintf(app->file_browser.status,
+                               sizeof(app->file_browser.status), "%s",
+                               error[0] != '\0' ? error :
+                               "Cannot use the selected item.");
+            } else if (browser_result ==
+                       TUICON_FILE_BROWSER_RESULT_SELECTED) {
+                TuiconTab *owner =
+                    tuicon_app_find_tab_id(app, owner_id);
+                if (owner == NULL ||
+                    owner->kind == TUICON_TAB_SERIAL) {
+                    tuicon_file_browser_close(
+                        &app->file_browser);
+                } else {
+                    size_t owner_index =
+                        (size_t)(owner - app->tabs);
+                    size_t path_length = strlen(path);
+                    if (path_length >=
+                        sizeof(owner->editor.input)) {
+                        (void)snprintf(
+                            app->file_browser.status,
+                            sizeof(app->file_browser.status),
+                            "Selected path is too long.");
+                        break;
+                    }
+                    app->active_tab = owner_index;
+                    memcpy(owner->editor.input, path,
+                           path_length + 1U);
+                    owner->editor.input_length = path_length;
+                    owner->editor.input_cursor = path_length;
+                    if (browser_purpose ==
+                        TUICON_FILE_BROWSER_OPEN_DOCUMENT) {
+                        owner->editor.modal =
+                            TUICON_EDITOR_MODAL_OPEN;
+                    } else if (browser_purpose ==
+                               TUICON_FILE_BROWSER_SAVE_DOCUMENT) {
+                        owner->editor.modal =
+                            TUICON_EDITOR_MODAL_SAVE_AS;
+                    } else {
+                        owner->editor.modal =
+                            TUICON_EDITOR_MODAL_NONE;
+                    }
+                    tuicon_file_browser_close(
+                        &app->file_browser);
+                    if (browser_purpose ==
+                        TUICON_FILE_BROWSER_SYNTAX_DEFINITION) {
+                        tuicon_app_action(
+                            app,
+                            ACTION_EDITOR_APPLY_SYNTAX_DEFINITION);
+                    } else if (browser_purpose ==
+                               TUICON_FILE_BROWSER_SYNTAX_PLUGIN) {
+                        tuicon_app_action(
+                            app,
+                            ACTION_EDITOR_APPLY_SYNTAX_PLUGIN);
+                    } else {
+                        tuicon_app_action(
+                            app,
+                            browser_mode ==
+                            TUICON_FILE_BROWSER_OPEN ?
+                            ACTION_EDITOR_APPLY_OPEN :
+                            ACTION_EDITOR_APPLY_SAVE_AS);
+                    }
+                }
+            }
+        }
+        break;
+    case ACTION_FILE_BROWSER_TOGGLE_HIDDEN:
+        error[0] = '\0';
+        if (!tuicon_file_browser_toggle_hidden(
+                &app->file_browser, error, sizeof(error))) {
+            (void)snprintf(app->file_browser.status,
+                           sizeof(app->file_browser.status), "%s",
+                           error[0] != '\0' ? error :
+                           "Cannot refresh hidden files.");
+        }
+        break;
+    case ACTION_FILE_BROWSER_INPUT:
+        if (!tuicon_file_browser_insert(
+                &app->file_browser,
+                app->file_browser.pending_input,
+                app->file_browser.pending_input_length)) {
+            (void)snprintf(
+                app->file_browser.status,
+                sizeof(app->file_browser.status),
+                "Filename input is invalid or too long.");
+        }
+        app->file_browser.pending_input_length = 0U;
+        break;
+    case ACTION_FILE_BROWSER_BACKSPACE:
+        tuicon_file_browser_backspace(&app->file_browser);
+        break;
+    case ACTION_FILE_BROWSER_DELETE:
+        tuicon_file_browser_delete(&app->file_browser);
+        break;
+    case ACTION_FILE_BROWSER_CURSOR_LEFT:
+        tuicon_file_browser_cursor_left(&app->file_browser);
+        break;
+    case ACTION_FILE_BROWSER_CURSOR_RIGHT:
+        tuicon_file_browser_cursor_right(&app->file_browser);
+        break;
+    case ACTION_FILE_BROWSER_CURSOR_HOME:
+        app->file_browser.filename_cursor = 0U;
+        break;
+    case ACTION_FILE_BROWSER_CURSOR_END:
+        app->file_browser.filename_cursor =
+            app->file_browser.filename_length;
+        break;
+    case ACTION_FILE_BROWSER_SELECT:
+        tuicon_file_browser_select(
+            &app->file_browser,
+            app->file_browser.pending_selection);
+        break;
+    case ACTION_FILE_BROWSER_FOCUS_LIST:
+        app->file_browser.focus =
+            TUICON_FILE_BROWSER_FOCUS_LIST;
+        break;
+    case ACTION_FILE_BROWSER_FOCUS_NAME:
+        if (app->file_browser.mode ==
+            TUICON_FILE_BROWSER_SAVE_AS) {
+            app->file_browser.focus =
+                TUICON_FILE_BROWSER_FOCUS_NAME;
+        }
         break;
     case ACTION_NONE: case ACTION_COUNT: break;
     default: break;
@@ -481,7 +2031,18 @@ static void tuicon_app_process_input(TuiconApp *app) {
     TuiconInputEvent event;
     while (tuicon_input_next(&app->input, &event)) {
         TuiconTab *tab = tuicon_app_active_tab(app);
-        if (tab != NULL) tuicon_app_action(app, tuicon_ui_input_action_for_terminal(&tab->ui, &tab->emulator, &event));
+        if (tab != NULL) {
+            TuiconAction action =
+                app->file_browser.active ?
+                tuicon_file_browser_input_action(
+                    &app->file_browser, &event) :
+                tab->kind == TUICON_TAB_SERIAL ?
+                tuicon_ui_input_action_for_terminal(
+                    &tab->ui, &tab->emulator, &event) :
+                tuicon_editor_ui_input_action(
+                    &tab->ui, &tab->editor, &event);
+            tuicon_app_action(app, action);
+        }
     }
 }
 
@@ -492,9 +2053,30 @@ static void tuicon_app_redraw(TuiconApp *app) {
     if (!app->needs_redraw) return;
     tab = tuicon_app_active_tab(app); if (tab == NULL) return;
     for (index = 0U; index < app->tab_count; index++) {
-        labels[index] = (TuiconTabLabel){ .title = app->tabs[index].title, .connected = app->tabs[index].serial.fd >= 0 };
+        TuiconTab *label_tab = &app->tabs[index];
+        labels[index] = (TuiconTabLabel){
+            .title = label_tab->title,
+            .connected = label_tab->kind == TUICON_TAB_SERIAL && label_tab->serial.fd >= 0,
+            .dirty = label_tab->kind != TUICON_TAB_SERIAL &&
+                     tuicon_document_is_dirty(&label_tab->editor.document),
+            .kind_marker = label_tab->kind == TUICON_TAB_SERIAL ? 'S' :
+                           label_tab->kind == TUICON_TAB_HEX_EDITOR ? 'H' : 'T'
+        };
     }
-    tuicon_ui_render(&tab->ui, &app->renderer, &tab->serial, &tab->emulator, labels, app->tab_count, app->active_tab);
+    tab->ui.suppress_cursor = app->file_browser.active;
+    if (tab->kind == TUICON_TAB_SERIAL) {
+        tuicon_ui_render(&tab->ui, &app->renderer, &tab->serial, &tab->emulator,
+                         labels, app->tab_count, app->active_tab);
+    } else {
+        tuicon_editor_ui_render(&tab->ui, &tab->editor, &app->renderer,
+                                labels, app->tab_count, app->active_tab);
+    }
+    tab->ui.suppress_cursor = false;
+    if (app->file_browser.active) {
+        tuicon_file_browser_render(
+            &app->file_browser, &app->renderer,
+            tab->ui.cursor_style);
+    }
     if (tuicon_renderer_present(&app->renderer, app->terminal.output_fd)) app->needs_redraw = false;
     else app->should_quit = true;
 }
@@ -502,6 +2084,7 @@ static void tuicon_app_redraw(TuiconApp *app) {
 static void tuicon_app_process_serial_event(TuiconApp *app, size_t tab_index, short revents) {
     TuiconTab *tab = &app->tabs[tab_index];
     char error[160];
+    if (tab->kind != TUICON_TAB_SERIAL) return;
     if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
         tuicon_serial_close(&tab->serial); tuicon_ui_set_status(&tab->ui, "Serial device disconnected."); app->needs_redraw = true; return;
     }
@@ -516,41 +2099,229 @@ static void tuicon_app_process_serial_event(TuiconApp *app, size_t tab_index, sh
     }
 }
 
-int tuicon_app_run(const TuiconAppOptions *options) {
-    TuiconApp app;
+static int tuicon_app_run_allocated(TuiconApp *app_state,
+                                    const TuiconAppOptions *options) {
+/*
+ * TuiconApp contains the state for up to TUICON_TAB_CAPACITY editor tabs.
+ * In particular, every editor owns a bounded diagnostics buffer.  Keeping
+ * the aggregate on the main thread's stack can exceed the common 8 MiB
+ * process stack limit before terminal setup even begins.  The public entry
+ * point therefore owns this state on the heap; this alias keeps the
+ * established field access readable inside the event loop.
+ */
+#define app (*app_state)
     char error[160];
-    memset(&app, 0, sizeof(app)); app.next_tab_id = 1U; tuicon_input_init(&app.input);
-    app.port_count = tuicon_serial_discover(app.ports, TUICON_SERIAL_PORT_CAPACITY);
-    if (!tuicon_app_tab_init(&app, &app.tabs[0], app.next_tab_id++)) return 1;
-    app.tab_count = 1U;
+    size_t startup_count, startup_index;
+    size_t startup_sources[TUICON_TAB_CAPACITY] = { 0U };
+    memset(&app, 0, sizeof(app));
+    app.next_tab_id = 1U;
+    tuicon_input_init(&app.input);
+    tuicon_file_browser_init(&app.file_browser);
+    app.osc52_enabled = options != NULL && options->osc52_enabled;
+    tuicon_system_clipboard_init(&app.system_clipboard,
+                                 TUICON_CLIPBOARD_MAX_BYTES);
+    error[0] = '\0';
     if (options != NULL) {
-        app.tabs[0].serial.config = options->serial_config;
-        app.tabs[0].ui.cursor_style = options->cursor_style;
+        for (startup_index = 0U; startup_index < options->syntax_definition_count;
+             startup_index++) {
+            if (!tuicon_syntax_definition_load(options->syntax_definitions[startup_index],
+                                               &app.syntax_definitions[
+                                                   app.syntax_definition_count],
+                                               error, sizeof(error))) {
+                (void)fprintf(stderr, "%s: %s\n",
+                              options->syntax_definitions[startup_index],
+                              error[0] != '\0' ? error :
+                              "cannot load syntax definition");
+                return 1;
+            }
+            app.syntax_definition_count++;
+        }
+        for (startup_index = 0U; startup_index < options->syntax_plugin_count;
+             startup_index++) {
+            TuiconSyntaxPluginIdentity approved_identity;
+            bool approved;
+            if (!tuicon_syntax_plugin_inspect(options->syntax_plugins[startup_index],
+                                              &approved_identity, error,
+                                              sizeof(error)) ||
+                !tuicon_app_plugin_confirmation(&approved_identity, &approved,
+                                                error, sizeof(error))) {
+                (void)fprintf(stderr, "%s: %s\n",
+                              options->syntax_plugins[startup_index],
+                              error[0] != '\0' ? error :
+                              "native plugin approval failed");
+                tuicon_app_unload_plugins(&app);
+                return 1;
+            }
+            if (!approved) continue;
+            if (!tuicon_syntax_plugin_load(
+                    options->syntax_plugins[startup_index],
+                    &app.syntax_plugins[app.syntax_plugin_count],
+                    error, sizeof(error)) ||
+                !tuicon_app_plugin_identity_same(
+                    &approved_identity,
+                    &app.syntax_plugins[app.syntax_plugin_count].identity)) {
+                if (app.syntax_plugins[app.syntax_plugin_count].loaded) {
+                    tuicon_syntax_plugin_unload(
+                        &app.syntax_plugins[app.syntax_plugin_count]);
+                }
+                (void)fprintf(stderr, "%s: %s\n",
+                              options->syntax_plugins[startup_index],
+                              error[0] != '\0' ? error :
+                              "plugin changed after approval");
+                tuicon_app_unload_plugins(&app);
+                return 1;
+            }
+            app.syntax_plugin_count++;
+        }
+    }
+    app.port_count = tuicon_serial_discover(app.ports, TUICON_SERIAL_PORT_CAPACITY);
+    startup_count = options != NULL ? options->startup_count : 0U;
+    if (startup_count == 0U) {
+        if (!tuicon_app_editor_tab_init(
+                &app.tabs[0], app.next_tab_id++,
+                TUICON_EDITOR_TEXT, NULL, 0U, false)) {
+            tuicon_app_unload_plugins(&app);
+            return 1;
+        }
+        app.tab_count = 1U;
+        if (options != NULL) {
+            app.tabs[0].ui.cursor_style = options->cursor_style;
+        }
+    } else {
+        for (startup_index = 0U; startup_index < startup_count; startup_index++) {
+            const TuiconStartupItem *item = &options->startup[startup_index];
+            TuiconTab *startup_tab = &app.tabs[app.tab_count];
+            bool initialized = false;
+            if (item->kind == TUICON_STARTUP_DEVICE) {
+                initialized = tuicon_app_tab_init(&app, startup_tab, app.next_tab_id++);
+                if (initialized) startup_tab->serial.config = options->serial_config;
+            } else if (item->kind == TUICON_STARTUP_TEXT) {
+                initialized = tuicon_app_editor_tab_init(startup_tab, app.next_tab_id++,
+                                                         TUICON_EDITOR_TEXT,
+                                                         (const uint8_t *)item->value,
+                                                         strlen(item->value), true);
+            } else {
+                const char *encoding = strcmp(options->encoding, "auto") == 0 ?
+                                       NULL : options->encoding;
+                TuiconFileResult load_result;
+                size_t existing;
+                if (tuicon_app_find_open_file(
+                        &app, item->value, &existing)) {
+                    tuicon_editor_set_status(
+                        &app.tabs[existing].editor,
+                        "File is already open in this tab.");
+                    app.active_tab = existing;
+                    continue;
+                }
+                initialized = tuicon_app_file_tab_init(startup_tab, app.next_tab_id++,
+                                                       item->value, encoding, error,
+                                                       sizeof(error), &load_result);
+                (void)load_result;
+            }
+            if (!initialized) {
+                size_t destroy_index;
+                for (destroy_index = 0U; destroy_index < app.tab_count; destroy_index++) {
+                    tuicon_app_tab_destroy(&app.tabs[destroy_index]);
+                }
+                (void)fprintf(stderr, "%s\n", error[0] != '\0' ? error :
+                              "cannot initialize startup tab");
+                tuicon_app_unload_plugins(&app);
+                return 1;
+            }
+            if (startup_tab->kind != TUICON_TAB_SERIAL) {
+                tuicon_app_apply_syntax(&app, startup_tab);
+                if (startup_tab->editor.file.has_path) {
+                    size_t existing;
+                    if (tuicon_app_find_open_file(
+                            &app, startup_tab->editor.file.real_path,
+                            &existing)) {
+                        tuicon_app_tab_destroy(startup_tab);
+                        tuicon_editor_set_status(
+                            &app.tabs[existing].editor,
+                            "File is already open in this tab.");
+                        app.active_tab = existing;
+                        continue;
+                    }
+                }
+            }
+            startup_tab->ui.cursor_style = options->cursor_style;
+            startup_sources[app.tab_count] = startup_index;
+            app.tab_count++;
+        }
     }
     tuicon_terminal_install_signal_handlers();
-    if (!tuicon_terminal_start(&app.terminal, STDIN_FILENO, STDOUT_FILENO, error, sizeof(error))) { (void)fprintf(stderr, "%s\n", error); tuicon_app_tab_destroy(&app.tabs[0]); return 1; }
+    if (!tuicon_terminal_start(&app.terminal, STDIN_FILENO, STDOUT_FILENO, error, sizeof(error))) {
+        (void)fprintf(stderr, "%s\n", error);
+        for (startup_index = 0U; startup_index < app.tab_count; startup_index++) {
+            tuicon_app_tab_destroy(&app.tabs[startup_index]);
+        }
+        tuicon_app_unload_plugins(&app);
+        return 1;
+    }
     if (!tuicon_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows) || !tuicon_app_resize_emulators(&app)) {
-        tuicon_terminal_restore(&app.terminal); tuicon_app_tab_destroy(&app.tabs[0]);
+        tuicon_terminal_restore(&app.terminal);
+        for (startup_index = 0U; startup_index < app.tab_count; startup_index++) {
+            tuicon_app_tab_destroy(&app.tabs[startup_index]);
+        }
+        tuicon_app_unload_plugins(&app);
         (void)fprintf(stderr, "cannot allocate terminal screen\n"); return 1;
     }
-    if (options != NULL && options->connect_on_start) {
-        if (!tuicon_serial_open(&app.tabs[0].serial, options->device, &app.tabs[0].serial.config, error, sizeof(error))) {
-            tuicon_renderer_destroy(&app.renderer); tuicon_terminal_restore(&app.terminal); tuicon_app_tab_destroy(&app.tabs[0]);
-            (void)fprintf(stderr, "%s\n", error); return 1;
+    if (options != NULL && options->startup_count > 0U) {
+        for (startup_index = 0U; startup_index < app.tab_count; startup_index++) {
+            TuiconTab *startup_tab = &app.tabs[startup_index];
+            const TuiconStartupItem *item =
+                &options->startup[startup_sources[startup_index]];
+            if (startup_tab->kind == TUICON_TAB_SERIAL &&
+                item->kind == TUICON_STARTUP_DEVICE) {
+                if (!tuicon_serial_open(&startup_tab->serial, item->value,
+                                        &startup_tab->serial.config, error, sizeof(error))) {
+                    tuicon_ui_set_status(&startup_tab->ui, error);
+                } else {
+                    startup_tab->ui.focus = TUICON_FOCUS_TERMINAL;
+                    (void)snprintf(startup_tab->ui.status, sizeof(startup_tab->ui.status),
+                                   "Connected to %.140s.", item->value);
+                }
+            }
         }
-        app.tabs[0].ui.focus = TUICON_FOCUS_TERMINAL;
-        (void)snprintf(app.tabs[0].ui.status, sizeof(app.tabs[0].ui.status), "Connected to %.140s.", options->device);
+    } else if (options != NULL && options->connect_on_start && app.tabs[0].kind == TUICON_TAB_SERIAL) {
+        if (!tuicon_serial_open(&app.tabs[0].serial, options->device,
+                                &app.tabs[0].serial.config, error, sizeof(error))) {
+            tuicon_ui_set_status(&app.tabs[0].ui, error);
+        }
     }
+    app.active_tab = 0U;
     app.needs_redraw = true;
     while (!app.should_quit) {
-        struct pollfd fds[1U + TUICON_TAB_CAPACITY]; size_t tab_map[TUICON_TAB_CAPACITY]; nfds_t count = 1U;
+        struct pollfd fds[2U + TUICON_TAB_CAPACITY];
+        size_t tab_map[TUICON_TAB_CAPACITY];
+        size_t clipboard_poll_index = SIZE_MAX;
+        nfds_t count = 1U;
         int signals, result; uint8_t input[TUICON_INPUT_READ_CAPACITY]; size_t index;
         fds[0] = (struct pollfd){ .fd = app.terminal.input_fd, .events = POLLIN, .revents = 0 };
         for (index = 0U; index < app.tab_count; index++) {
-            if (app.tabs[index].serial.fd >= 0) {
+            if (app.tabs[index].kind == TUICON_TAB_SERIAL && app.tabs[index].serial.fd >= 0) {
                 tab_map[count - 1U] = index;
                 fds[count++] = (struct pollfd){ .fd = app.tabs[index].serial.fd,
                     .events = (short)(POLLIN | (app.tabs[index].serial.tx.length > 0U ? POLLOUT : 0)), .revents = 0 };
+            } else if (app.tabs[index].kind != TUICON_TAB_SERIAL &&
+                       app.tabs[index].editor.lint.state == TUICON_LINT_RUNNING &&
+                       app.tabs[index].editor.lint.output_fd >= 0) {
+                tab_map[count - 1U] = index;
+                fds[count++] = (struct pollfd){
+                    .fd = app.tabs[index].editor.lint.output_fd,
+                    .events = POLLIN, .revents = 0
+                };
+            }
+        }
+        {
+            short clipboard_events =
+                tuicon_system_clipboard_events(&app.system_clipboard);
+            if (clipboard_events != 0) {
+                clipboard_poll_index = (size_t)count;
+                fds[count++] = (struct pollfd){
+                    .fd = app.system_clipboard.fd,
+                    .events = clipboard_events, .revents = 0
+                };
             }
         }
         tuicon_app_redraw(&app); result = poll(fds, count, TUICON_POLL_TIMEOUT_MS);
@@ -564,8 +2335,33 @@ int tuicon_app_run(const TuiconAppOptions *options) {
         }
         if (result > 0 && (fds[0].revents & POLLIN) != 0) { ssize_t read_count = read(app.terminal.input_fd, input, sizeof(input)); if (read_count > 0) tuicon_input_feed(&app.input, input, (size_t)read_count); }
         if (result > 0) {
-            for (index = 1U; index < (size_t)count; index++) if (fds[index].revents != 0) tuicon_app_process_serial_event(&app, tab_map[index - 1U], fds[index].revents);
+            for (index = 1U; index < (size_t)count; index++) {
+                TuiconTab *event_tab;
+                if (index == clipboard_poll_index) continue;
+                event_tab = &app.tabs[tab_map[index - 1U]];
+                if (fds[index].revents == 0) continue;
+                if (event_tab->kind == TUICON_TAB_SERIAL) {
+                    tuicon_app_process_serial_event(&app, tab_map[index - 1U],
+                                                    fds[index].revents);
+                } else if (tuicon_lint_process(&event_tab->editor.lint,
+                                               fds[index].revents)) {
+                    tuicon_app_lint_status(event_tab);
+                    app.needs_redraw = true;
+                }
+            }
         }
+        for (index = 0U; index < app.tab_count; index++) {
+            if (app.tabs[index].kind != TUICON_TAB_SERIAL &&
+                tuicon_lint_process(&app.tabs[index].editor.lint, 0)) {
+                tuicon_app_lint_status(&app.tabs[index]);
+                app.needs_redraw = true;
+            }
+        }
+        tuicon_app_system_clipboard_result(
+            &app, tuicon_system_clipboard_process(
+                      &app.system_clipboard,
+                      clipboard_poll_index != SIZE_MAX ?
+                      fds[clipboard_poll_index].revents : 0));
         /*
          * Terminal emulators are allowed to deliver an escape sequence in
          * more than one read.  Only turn a pending ESC into a standalone
@@ -576,5 +2372,25 @@ int tuicon_app_run(const TuiconAppOptions *options) {
         tuicon_app_process_input(&app);
     }
     for (size_t index = 0U; index < app.tab_count; index++) tuicon_app_tab_destroy(&app.tabs[index]);
-    tuicon_renderer_destroy(&app.renderer); tuicon_terminal_restore(&app.terminal); return 0;
+    free(app.clipboard.data);
+    tuicon_system_clipboard_destroy(&app.system_clipboard);
+    tuicon_file_browser_destroy(&app.file_browser);
+    tuicon_renderer_destroy(&app.renderer); tuicon_terminal_restore(&app.terminal);
+    tuicon_app_unload_plugins(&app);
+#undef app
+    return 0;
+}
+
+int tuicon_app_run(const TuiconAppOptions *options) {
+    TuiconApp *app;
+    int result;
+
+    app = malloc(sizeof(*app));
+    if (app == NULL) {
+        (void)fprintf(stderr, "cannot allocate application state\n");
+        return 1;
+    }
+    result = tuicon_app_run_allocated(app, options);
+    free(app);
+    return result;
 }
