@@ -20,6 +20,7 @@ const char *tuicon_action_name(TuiconAction action) {
         "editor_find_next", "editor_replace", "editor_replace_current",
         "editor_replace_all", "editor_goto",
         "editor_apply_goto", "editor_settings", "editor_toggle_auto_indent",
+        "editor_toggle_wrap", "editor_toggle_folding", "editor_toggle_fold",
         "editor_syntax_select", "editor_apply_syntax",
         "editor_load_syntax_definition", "editor_load_syntax_plugin",
         "editor_apply_syntax_definition", "editor_apply_syntax_plugin",

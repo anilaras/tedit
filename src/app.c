@@ -39,6 +39,112 @@ static bool tuicon_app_plugin_identity_same(
            strcmp(left->real_path, right->real_path) == 0;
 }
 
+static void tuicon_app_load_persistent_plugins(TuiconApp *app) {
+    char paths[TUICON_PLUGIN_PATH_CAPACITY]
+              [TUICON_SYNTAX_PLUGIN_PATH_CAPACITY];
+    char error[TUICON_APP_ERROR_CAPACITY];
+    size_t path_count = 0U;
+    size_t path_index;
+    if (!tuicon_plugin_registry_list(
+            paths, TUICON_PLUGIN_PATH_CAPACITY, &path_count,
+            error, sizeof(error))) {
+        (void)fprintf(
+            stderr, "TUICON persistent plugins: %s\n",
+            error[0] != '\0' ? error : "cannot read plugin registry");
+        return;
+    }
+    for (path_index = 0U; path_index < path_count; path_index++) {
+        TuiconSyntaxPluginIdentity identity;
+        TuiconSyntaxPlugin plugin;
+        bool trusted = false;
+        bool duplicate = false;
+        size_t loaded_index;
+        error[0] = '\0';
+        if (!tuicon_syntax_plugin_inspect(
+                paths[path_index], &identity, error, sizeof(error))) {
+            (void)fprintf(
+                stderr, "%s: persistent plugin unavailable: %s\n",
+                paths[path_index],
+                error[0] != '\0' ? error : "inspection failed");
+            continue;
+        }
+        if (!tuicon_plugin_trust_contains(
+                &identity, &trusted, error, sizeof(error))) {
+            (void)fprintf(
+                stderr, "%s: cannot verify persistent plugin trust: %s\n",
+                paths[path_index],
+                error[0] != '\0' ? error : "trust lookup failed");
+            continue;
+        }
+        if (!trusted) {
+            (void)fprintf(
+                stderr,
+                "%s: persistent plugin changed or is no longer trusted; "
+                "load it manually to approve the current file.\n",
+                paths[path_index]);
+            continue;
+        }
+        for (loaded_index = 0U;
+             loaded_index < app->syntax_plugin_count;
+             loaded_index++) {
+            if (tuicon_app_plugin_identity_same(
+                    &identity,
+                    &app->syntax_plugins[loaded_index].identity) ||
+                strcmp(
+                    identity.real_path,
+                    app->syntax_plugins[
+                        loaded_index].identity.real_path) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) continue;
+        if (app->syntax_plugin_count >=
+            TUICON_PLUGIN_PATH_CAPACITY) {
+            (void)fprintf(
+                stderr,
+                "TUICON persistent plugin limit reached (%u); "
+                "remaining plugins were not loaded.\n",
+                (unsigned)TUICON_PLUGIN_PATH_CAPACITY);
+            return;
+        }
+        memset(&plugin, 0, sizeof(plugin));
+        if (!tuicon_syntax_plugin_load(
+                identity.real_path, &plugin, error, sizeof(error)) ||
+            !tuicon_app_plugin_identity_same(
+                &identity, &plugin.identity)) {
+            if (plugin.loaded) tuicon_syntax_plugin_unload(&plugin);
+            (void)fprintf(
+                stderr, "%s: persistent plugin load failed: %s\n",
+                paths[path_index],
+                error[0] != '\0' ? error :
+                "file changed during loading");
+            continue;
+        }
+        for (loaded_index = 0U;
+             loaded_index < app->syntax_plugin_count;
+             loaded_index++) {
+            if (strcmp(
+                    plugin.id,
+                    app->syntax_plugins[loaded_index].id) == 0) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate) {
+            (void)fprintf(
+                stderr,
+                "%s: persistent plugin ID %.31s is already loaded; "
+                "skipping duplicate.\n",
+                paths[path_index], plugin.id);
+            tuicon_syntax_plugin_unload(&plugin);
+            continue;
+        }
+        app->syntax_plugins[app->syntax_plugin_count] = plugin;
+        app->syntax_plugin_count++;
+    }
+}
+
 static bool tuicon_app_plugin_confirmation(
     const TuiconSyntaxPluginIdentity *identity, bool *approved,
     char *error, size_t error_capacity) {
@@ -49,6 +155,10 @@ static bool tuicon_app_plugin_confirmation(
     error[0] = '\0';
     if (tuicon_plugin_trust_contains(identity, &trusted, error, error_capacity) &&
         trusted) {
+        if (!tuicon_plugin_registry_add(
+                identity, error, error_capacity)) {
+            return false;
+        }
         *approved = true;
         return true;
     }
@@ -62,7 +172,7 @@ static bool tuicon_app_plugin_confirmation(
         "\nTUICON native syntax plugin warning:\n"
         "  %s\n"
         "This shared object can execute arbitrary code inside TUICON.\n"
-        "[O] Trust Once  [A] Always trust this exact file identity  [C] Cancel: ",
+        "[O] Trust Once  [A] Always trust and auto-load this exact file  [C] Cancel: ",
         identity->real_path);
     (void)fflush(stderr);
     do {
@@ -85,7 +195,12 @@ static bool tuicon_app_plugin_confirmation(
             *approved = true; return true;
         }
         if (choice == (uint8_t)'a' || choice == (uint8_t)'A') {
-            if (!tuicon_plugin_trust_add(identity, error, error_capacity)) return false;
+            if (!tuicon_plugin_trust_add(
+                    identity, error, error_capacity) ||
+                !tuicon_plugin_registry_add(
+                    identity, error, error_capacity)) {
+                return false;
+            }
             *approved = true; return true;
         }
         if (choice == (uint8_t)'c' || choice == (uint8_t)'C') return true;
@@ -960,8 +1075,10 @@ static bool tuicon_app_finish_syntax_plugin(
         }
     }
     if (always_trust &&
-        !tuicon_plugin_trust_add(
-            &plugin.identity, error, error_capacity)) {
+        (!tuicon_plugin_trust_add(
+             &plugin.identity, error, error_capacity) ||
+         !tuicon_plugin_registry_add(
+             &plugin.identity, error, error_capacity))) {
         tuicon_syntax_plugin_unload(&plugin);
         return false;
     }
@@ -979,7 +1096,7 @@ static bool tuicon_app_finish_syntax_plugin(
         owner->editor.status, sizeof(owner->editor.status),
         "Loaded native syntax plugin %.31s (%.63s)%s.",
         plugin.id, plugin.name,
-        always_trust ? " and saved exact-file trust" : "");
+        always_trust ? " and enabled automatic loading" : "");
     return true;
 }
 
@@ -1028,6 +1145,11 @@ static bool tuicon_app_prepare_syntax_plugin(
     if (tuicon_plugin_trust_contains(
             &identity, &trusted, error, error_capacity) &&
         trusted) {
+        if (!tuicon_plugin_registry_add(
+                &identity, error, error_capacity)) {
+            app->pending_plugin_active = false;
+            return false;
+        }
         return tuicon_app_finish_syntax_plugin(
             app, false, error, error_capacity);
     }
@@ -1648,6 +1770,52 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
             tab->editor.auto_indent ?
             "Auto-indent enabled." : "Auto-indent disabled.");
         break;
+    case ACTION_EDITOR_TOGGLE_WRAP:
+        if (tab->editor.kind != TUICON_EDITOR_TEXT) {
+            tuicon_editor_set_status(
+                &tab->editor, "Text wrap is available for text documents.");
+        } else {
+            tab->editor.wrap_text = !tab->editor.wrap_text;
+            tab->editor.scroll_column = 0U;
+            tab->editor.scroll_wrap_row = 0U;
+            tuicon_editor_set_status(
+                &tab->editor, tab->editor.wrap_text ?
+                "Text wrap enabled." : "Text wrap disabled.");
+        }
+        break;
+    case ACTION_EDITOR_TOGGLE_FOLDING:
+        if (tab->editor.kind != TUICON_EDITOR_TEXT) {
+            tuicon_editor_set_status(
+                &tab->editor, "Text folding is available for text documents.");
+        } else {
+            tab->editor.folding_enabled = !tab->editor.folding_enabled;
+            if (!tab->editor.folding_enabled) {
+                tuicon_editor_clear_folds(&tab->editor);
+            }
+            tuicon_editor_set_status(
+                &tab->editor, tab->editor.folding_enabled ?
+                "Text folding enabled. Click +/- in the gutter or press Ctrl+-." :
+                "Text folding disabled.");
+        }
+        break;
+    case ACTION_EDITOR_TOGGLE_FOLD:
+        if (tab->editor.kind != TUICON_EDITOR_TEXT ||
+            !tab->editor.folding_enabled) {
+            tuicon_editor_set_status(
+                &tab->editor, "Enable text folding in Editor Settings first.");
+        } else {
+            size_t line = tab->editor.pending_fold_line;
+            if (line == SIZE_MAX) {
+                tuicon_document_offset_position(
+                    &tab->editor.document, tab->editor.cursor, &line, NULL);
+            }
+            tab->editor.pending_fold_line = SIZE_MAX;
+            if (!tuicon_editor_toggle_fold(&tab->editor, line)) {
+                tuicon_editor_set_status(
+                    &tab->editor, "The current line has no foldable block.");
+            }
+        }
+        break;
     case ACTION_EDITOR_SYNTAX_SELECT:
         if (tab->kind != TUICON_TAB_TEXT_EDITOR) {
             tuicon_editor_set_status(
@@ -2174,6 +2342,7 @@ static int tuicon_app_run_allocated(TuiconApp *app_state,
             app.syntax_plugin_count++;
         }
     }
+    tuicon_app_load_persistent_plugins(&app);
     app.port_count = tuicon_serial_discover(app.ports, TUICON_SERIAL_PORT_CAPACITY);
     startup_count = options != NULL ? options->startup_count : 0U;
     if (startup_count == 0U) {

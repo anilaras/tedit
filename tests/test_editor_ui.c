@@ -52,6 +52,9 @@ bool test_editor_ui(void) {
     static const uint8_t source[] =
         "int value = 1;\n"
         "wide: \xe4\xbd\xa0 e\xcc\x81\n";
+    static const uint8_t wrap_source[] =
+        "012345678901234567890123456789012345678901234567890123456789"
+        "01234567890123456789";
     static const uint8_t scroll_source[] =
         "line 01\nline 02\nline 03\nline 04\nline 05\n"
         "line 06\nline 07\nline 08\nline 09\nline 10\n"
@@ -129,6 +132,25 @@ bool test_editor_ui(void) {
         cell->utf8[0] == (uint8_t)'i' &&
         (cell->attributes & TUICON_ATTR_REVERSE) != 0U);
 
+    TUICON_TEST_EDITOR_UI_CHECK(
+        tuicon_renderer_resize(&renderer, 32, 16) &&
+        tuicon_editor_new_text(
+            &editor, wrap_source, sizeof(wrap_source) - 1U, false));
+    editor.line_numbers = false;
+    editor.wrap_text = true;
+    editor.cursor = editor.document.length;
+    editor.anchor = editor.cursor;
+    editor.scroll_column = 10U;
+    tuicon_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    left = ui.layout.terminal.x + 2;
+    top = ui.layout.terminal.y + 2;
+    cell = test_editor_ui_cell(&renderer, left, top + 1);
+    TUICON_TEST_EDITOR_UI_CHECK(
+        cell != NULL && cell->utf8_length == 1U &&
+        cell->utf8[0] == (uint8_t)'6' && editor.scroll_column == 0U &&
+        renderer.cursor_visible && renderer.cursor_y > top);
+    TUICON_TEST_EDITOR_UI_CHECK(tuicon_renderer_resize(&renderer, 120, 40));
+
     tuicon_document_destroy(&editor.document);
     tuicon_document_init(&editor.document, 1024U, 1024U);
     TUICON_TEST_EDITOR_UI_CHECK(
@@ -184,11 +206,19 @@ bool test_editor_ui(void) {
     TUICON_TEST_EDITOR_UI_CHECK(
         tuicon_editor_ui_input_action(&ui, &editor, &event) ==
         ACTION_EDITOR_TOGGLE_AUTO_INDENT);
+    editor.modal_field = 3U;
+    TUICON_TEST_EDITOR_UI_CHECK(
+        tuicon_editor_ui_input_action(&ui, &editor, &event) ==
+        ACTION_EDITOR_TOGGLE_WRAP);
     editor.modal_field = 4U;
     TUICON_TEST_EDITOR_UI_CHECK(
         tuicon_editor_ui_input_action(&ui, &editor, &event) ==
+        ACTION_EDITOR_TOGGLE_FOLDING);
+    editor.modal_field = 6U;
+    TUICON_TEST_EDITOR_UI_CHECK(
+        tuicon_editor_ui_input_action(&ui, &editor, &event) ==
         ACTION_EDITOR_LOAD_SYNTAX_DEFINITION);
-    editor.modal_field = 5U;
+    editor.modal_field = 7U;
     TUICON_TEST_EDITOR_UI_CHECK(
         tuicon_editor_ui_input_action(&ui, &editor, &event) ==
         ACTION_EDITOR_LOAD_SYNTAX_PLUGIN);
@@ -209,7 +239,20 @@ bool test_editor_ui(void) {
         tuicon_editor_ui_input_action(&ui, &editor, &event) ==
         ACTION_EDITOR_PLUGIN_CANCEL);
 
-    editor.modal = TUICON_EDITOR_MODAL_NONE;
+    editor.modal = TUICON_EDITOR_MODAL_SETTINGS;
+    tuicon_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    TUICON_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_contains(&renderer, "Text folding:") &&
+        test_editor_ui_contains(&renderer, "[ Cancel ]"));
+    event = (TuiconInputEvent){
+        .type = TUICON_INPUT_MOUSE, .mouse_pressed = true,
+        .mouse_x = renderer.columns / 8 + renderer.columns * 3 / 4 - 12,
+        .mouse_y = renderer.rows / 6 + renderer.rows * 2 / 3 - 2
+    };
+    TUICON_TEST_EDITOR_UI_CHECK(
+        tuicon_editor_ui_input_action(&ui, &editor, &event) == ACTION_NONE &&
+        editor.modal == TUICON_EDITOR_MODAL_NONE);
+
     ui.help_open = true;
     tuicon_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
     TUICON_TEST_EDITOR_UI_CHECK(

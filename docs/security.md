@@ -45,19 +45,29 @@ available without them.
 
 Native `.so` plugins execute arbitrary code with the user's privileges inside
 TUICON. They are loaded only from an explicit `--syntax-plugin` path or an
-explicit file chosen through Editor Settings; directories are never scanned.
+explicit file chosen through Editor Settings on first approval; directories
+are never scanned.
 Before `dlopen(RTLD_NOW | RTLD_LOCAL)`, TUICON shows the canonical path and
 exact device/inode/size/mtime identity and asks:
 
 - Trust Once
-- Always trust this exact identity
+- Always trust and auto-load this exact file
 - Cancel
 
-Persistent approvals are stored mode `0600` under
+Trust Once lasts only for the current process. Always stores the exact approval
+mode `0600` under
 `$XDG_CONFIG_HOME/tuicon/trusted-plugins` or
-`$HOME/.config/tuicon/trusted-plugins`. Any identity change requires approval
-again. Metadata, line size, ABI version, callback result, span count, style,
-and every returned offset/length are validated.
+`$HOME/.config/tuicon/trusted-plugins`, and stores the canonical auto-load path
+in the private `enabled-plugins` file beside it. Both files are written through
+a mode `0600` temporary file, `fsync`, and atomic rename; the containing TUICON
+configuration directory must be private and owned by the current user.
+
+At every startup, TUICON reads only those explicitly registered paths and
+rechecks the complete current identity before `dlopen`. Missing, moved,
+rebuilt, replaced, or otherwise changed plugins are skipped and require a new
+manual approval. There is no plugin-directory discovery or wildcard loading.
+Metadata, line size, ABI version, callback result, span count, style, and every
+returned offset/length are validated.
 
 ## Terminal restoration
 

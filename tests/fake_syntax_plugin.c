@@ -1,5 +1,9 @@
 #include "tuicon/syntax_plugin.h"
 
+#include <fcntl.h>
+#include <stdlib.h>
+#include <unistd.h>
+
 static bool fake_tokenize(const uint8_t *line, size_t length, uint64_t *state,
                           TuiconSyntaxSpan *spans, size_t span_capacity,
                           size_t *span_count) {
@@ -16,6 +20,7 @@ static bool fake_tokenize(const uint8_t *line, size_t length, uint64_t *state,
 const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void);
 
 const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void) {
+    const char *marker = getenv("TUICON_TEST_PLUGIN_MARKER");
     static const TuiconSyntaxPluginDescriptorV1 descriptor = {
         .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
@@ -27,5 +32,14 @@ const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void) {
         .max_line_bytes = 4096U,
         .tokenize_line = fake_tokenize
     };
+    if (marker != NULL && marker[0] == '/') {
+        int fd = open(
+            marker, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            const uint8_t loaded = (uint8_t)'1';
+            (void)write(fd, &loaded, 1U);
+            (void)close(fd);
+        }
+    }
     return &descriptor;
 }

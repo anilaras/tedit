@@ -21,6 +21,10 @@ and its own cell renderer; `ncurses` and a shell are not required.
   horizontal/vertical scrolling, and insert/overwrite modes
 - Mouse drag, double-click word, triple-click line selection, and autoscroll
 - Per-tab line numbers, enabled by default and resized with the line count
+- Per-tab brace folding with mouse gutter controls, `Ctrl+-`, and an Editor
+  Settings toggle
+- Visual text wrapping, enabled by default and independently switchable per
+  text-editor tab in Editor Settings
 - Binary editing with offset, HEX and ASCII columns, nibble/ASCII editing,
   insert/overwrite/delete, raw selection, search, and go-to-offset
 - Atomic save with mode preservation, file-change detection, symlink target
@@ -28,6 +32,8 @@ and its own cell renderer; `ncurses` and a shell are not required.
 - UTF-8, UTF-8 BOM, UTF-16 LE/BE, original line-ending preservation, and
   optional `iconv` legacy encodings
 - Built-in C, C++, and Python syntax highlighting and lint checks
+- Optional bundled HTML syntax plugin with incremental tag, attribute,
+  entity, comment, CDATA, and raw-text highlighting
 - Bounded declarative syntax definitions and explicitly approved native syntax
   plugins
 - Internal, binary-safe 64 MiB clipboard shared by all tab types, with optional
@@ -110,6 +116,43 @@ tuicon --syntax-definition ./rust.tuicon-syntax main.rs
 tuicon --syntax-plugin /absolute/path/to/company-language.so source.company
 ```
 
+Build the bundled web syntax plugins. The HTML plugin highlights JavaScript
+inside `<script>` and CSS inside `<style>` while preserving multiline lexer
+state across mixed HTML documents:
+
+```sh
+make plugins
+tuicon --syntax-plugin "$PWD/build/plugins/tuicon-html-syntax.so" index.html
+```
+
+The same lexer core is also available for standalone `.js` and `.css` files:
+
+```sh
+tuicon \
+  --syntax-plugin "$PWD/build/plugins/tuicon-javascript-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tuicon-css-syntax.so" \
+  application.js styles.css
+```
+
+Separate Bash, PHP, and Twig plugins are also built. PHP preserves HTML/CSS/JS
+highlighting around PHP tags; Twig preserves those contexts around
+`{{ ... }}`, `{% ... %}`, and `{# ... #}`:
+
+```sh
+tuicon \
+  --syntax-plugin "$PWD/build/plugins/tuicon-bash-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tuicon-php-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tuicon-twig-syntax.so" \
+  build.sh index.php page.html.twig
+```
+
+Choose `Always trust + auto-load exact file` the first time each native plugin
+is loaded. TUICON then records its canonical path and automatically loads it on
+later starts, so `--syntax-plugin` is no longer required. `Trust Once` remains
+limited to the current process. If the shared object is rebuilt, replaced, or
+moved, TUICON does not run it silently; select the file again and approve its
+new identity.
+
 Options `--file`, `--text`, `--device`, `--syntax-definition`, and
 `--syntax-plugin` are repeatable. `--encoding NAME` supplies the encoding for
 ambiguous text. `--cursor block|underline` selects the input cursor style.
@@ -143,7 +186,7 @@ Serial tabs retain the established controls:
 | `F1` | Help |
 | `F2` | Ports |
 | `F3` | Serial settings |
-| `F4` | Buffered serial HEX view/input |
+| `F4` | HEX Send dialog |
 | `F5` | Refresh ports while Ports is open |
 | `F6` | Capture log |
 | `Ctrl+S` | Batch send |
@@ -169,6 +212,7 @@ Text and HEX editor controls:
 | `Ctrl+X/C/V/A` | Cut / copy / paste / select all |
 | `F2` / `F3` / `F4` | Open / Save As / Find |
 | `F5` | Toggle line numbers |
+| `Ctrl+-` | Collapse/expand the current brace block |
 | `F6` | Run lint |
 | `F10` | Editor settings and syntax extension loader |
 | `Shift+F6` / `Alt+F6` | Next / previous diagnostic |
@@ -178,6 +222,9 @@ Text and HEX editor controls:
 See [editor behavior](docs/editor.md), [syntax and plugins](docs/syntax.md),
 [controls](docs/controls.md), [architecture](docs/architecture.md), and
 [security](docs/security.md) for details.
+
+All function-key dialogs use clickable action buttons and a visible `Cancel`
+button; their mouse actions mirror the corresponding keyboard choices.
 
 ## File and clipboard behavior
 
@@ -209,7 +256,8 @@ Serial bytes, files, syntax definitions, plugin output, linter output, and
 clipboard data are treated as untrusted and bounded. Native syntax plugins are
 the explicit exception: loading a `.so` runs arbitrary native code in the
 TUICON process. TUICON never scans plugin directories and asks for Trust Once,
-Always trust this exact file identity, or Cancel.
+Always trust and auto-load this exact file, or Cancel. Persistent auto-loading
+still verifies the complete stored file identity before every load.
 
 Do not run TUICON as root merely to open a serial device. Configure normal user
 device access using the mechanism documented by your operating system.

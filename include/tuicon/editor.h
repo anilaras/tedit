@@ -67,6 +67,7 @@ typedef struct TuiconEditor {
     size_t preferred_column;
     size_t scroll_line;
     size_t scroll_column;
+    size_t scroll_wrap_row;
     size_t page_rows;
     unsigned tab_width;
     bool selection_active;
@@ -78,6 +79,8 @@ typedef struct TuiconEditor {
     bool line_numbers;
     bool insert_mode;
     bool auto_indent;
+    bool wrap_text;
+    bool folding_enabled;
     bool hex_ascii_focus;
     bool hex_high_nibble;
     bool viewport_detached;
@@ -103,6 +106,7 @@ typedef struct TuiconEditor {
     size_t pending_utf8_expected;
     size_t pending_target;
     size_t pending_target_end;
+    size_t pending_fold_line;
     bool pending_extend_selection;
     unsigned pending_mouse_selection;
     struct timespec last_click_time;
@@ -122,6 +126,9 @@ typedef struct TuiconEditor {
     size_t syntax_line_capacity;
     TuiconSyntaxSpan syntax_spans[TUICON_SYNTAX_MAX_SPANS];
     size_t syntax_span_count;
+    size_t *folded_lines;
+    size_t folded_line_count;
+    size_t folded_line_capacity;
     bool syntax_enabled;
     TuiconLintJob lint;
     uint64_t bracket_document_state;
@@ -174,5 +181,17 @@ bool tuicon_editor_matching_bracket(TuiconEditor *editor, size_t *at,
 
 bool tuicon_editor_hex_input(TuiconEditor *editor, uint8_t character);
 bool tuicon_editor_hex_toggle_column(TuiconEditor *editor);
+
+/* A fold begins on a line containing an opening brace and ends at its matching
+ * closing brace. Fold state is intentionally local to the current document. */
+bool tuicon_editor_fold_range(const TuiconEditor *editor, size_t line,
+                              size_t *end_line);
+bool tuicon_editor_line_is_folded(const TuiconEditor *editor, size_t line);
+bool tuicon_editor_line_is_hidden(const TuiconEditor *editor, size_t line);
+size_t tuicon_editor_next_visible_line(const TuiconEditor *editor, size_t line);
+size_t tuicon_editor_previous_visible_line(const TuiconEditor *editor,
+                                           size_t line);
+bool tuicon_editor_toggle_fold(TuiconEditor *editor, size_t line);
+void tuicon_editor_clear_folds(TuiconEditor *editor);
 
 #endif

@@ -14,8 +14,20 @@ selection.
 Line numbers are on by default and local to each tab. `F5`, the top bar, mouse,
 or the `lines` palette command toggles them. The gutter grows with line count.
 
+Text wrap is enabled by default. Long logical lines continue on the next visible
+screen row without inserting newline bytes or moving the document cursor
+horizontally. Turn **Text wrap** off in Editor Settings to use horizontal
+scrolling instead; the setting is local to the editor tab.
+
 Newline insertion preserves the document's detected LF, CRLF, or CR style and
 copies indentation. Multi-line Tab/Shift-Tab is one undoable edit.
+
+Text folding is enabled by default for text tabs. A line with a balanced
+brace-delimited block shows `-` in the line-number gutter; click it or press
+`Ctrl+-` to collapse the block, then use `+` or the same shortcut to expand it.
+Turning **Text folding** off in Editor Settings expands all local folds. Fold
+state is intentionally cleared after an edit so changed line numbers cannot
+hide unrelated content.
 
 `Ctrl+F` opens the Find field in every text tab. Enter searches forward from
 the cursor; opening Find again restores the previous query for the next match.
@@ -30,22 +42,31 @@ native-extension trust boundary. `Esc`, `F1`, or Enter closes help.
 `F10` or the `settings` command-palette entry opens Editor Settings. Up/Down,
 Home/End, the wheel, and the mouse move through the settings; Enter or a click
 applies the selected item. Settings expose per-tab line numbers, auto-indent,
-insert/overwrite mode, syntax selection, declarative syntax loading, and native
-syntax plugin loading.
+insert/overwrite mode, text wrap, text folding, syntax selection, declarative
+syntax loading, and native syntax plugin loading.
+
+Every editor modal has a visible `Cancel` button. Mouse buttons mirror the
+keyboard choices, including Replace/Replace All, save-conflict choices, and
+native-plugin trust choices; text-entry fields still accept normal keyboard or
+paste input.
 
 The syntax selector offers automatic detection, disabled highlighting, the
 built-in C/C++/Python lexers, and any declarative or native definition loaded
 for the process. Declarative `.tuicon-syntax` files are parsed as bounded data.
 Selecting a native `.so` first shows its canonical path and file identity in a
-security warning. Loading occurs only after Trust Once or Always trust this
-exact file; Cancel or `Esc` does not execute it.
+security warning. Loading occurs only after Trust Once or Always trust and
+auto-load this exact file; Cancel or `Esc` does not execute it. Trust Once is
+limited to the current process. Always records the path and verified identity,
+so the plugin is loaded automatically on later starts. A changed or replaced
+file is skipped until it is selected and approved again.
 
 ## HEX
 
 HEX mode renders an eight-digit offset, sixteen two-digit bytes, and ASCII.
 Printable ASCII and nibble editing are both supported. Insert/overwrite,
 delete, selection, raw clipboard, undo/redo, byte search, and go-to-offset act
-on exact bytes without text conversion.
+on exact bytes without text conversion. Up/Down and PageUp/PageDown move by
+displayed 16-byte rows while preserving the byte column.
 
 ## Opening and encoding
 

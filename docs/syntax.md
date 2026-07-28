@@ -64,9 +64,54 @@ one. ABI availability can be disabled at build time with `DLOPEN=0`.
 The Editor Settings “Load native syntax plugin” entry opens the internal file
 browser for an explicit `.so`. TUICON inspects the canonical regular file and
 shows an in-application Trust Once / Always / Cancel warning before `dlopen`.
-It never scans a plugin directory. A plugin already loaded from a path cannot
-be replaced in the running process; restart TUICON before approving a changed
-build at that same path.
+Trust Once applies only to the current process. Always stores both the exact
+file identity and its canonical path; TUICON automatically loads that plugin
+on later starts before opening startup documents. The CLI option is not needed
+again.
+
+Persistent plugin paths are stored in
+`$XDG_CONFIG_HOME/tuicon/enabled-plugins`, falling back to
+`$HOME/.config/tuicon/enabled-plugins`. TUICON still never scans a plugin
+directory. Every automatic load rechecks the separately stored device, inode,
+size, modification time, and canonical path. A missing, moved, rebuilt, or
+replaced plugin is skipped and must be selected and approved again. A plugin
+already loaded from a path cannot be replaced in the running process; restart
+TUICON before approving a changed build at that same path.
+
+### Bundled syntax plugins
+
+TUICON includes optional HTML, JavaScript, and CSS ABI v1 plugins. The HTML
+plugin incrementally switches lexer state at `<script>` and `<style>`
+boundaries, so JavaScript and CSS are highlighted even when both languages are
+mixed with HTML on the same line or continue across multiple lines. The same
+embedded lexers handle `on*` event attributes and `style` attributes,
+including multiline attribute values. The HTML layer also highlights tags,
+attributes, values, entities, comments, CDATA, declarations, processing
+instructions, and raw/RCDATA element boundaries.
+
+```sh
+make plugins
+./build/debug/tuicon \
+  --syntax-plugin "$PWD/build/plugins/tuicon-html-syntax.so" \
+  index.html
+```
+
+For standalone JavaScript and CSS files, load
+`tuicon-javascript-syntax.so` and `tuicon-css-syntax.so`.
+`tuicon-php-syntax.so` highlights PHP embedded in HTML, attributes, CSS, and
+JavaScript regions. `tuicon-twig-syntax.so` highlights Twig expressions,
+statements, and comments while retaining the surrounding HTML/CSS/JavaScript
+lexer state. `tuicon-bash-syntax.so` provides incremental shell highlighting,
+including multiline quoted strings and heredocs.
+
+Use `make install-plugins` to install all bundled plugins under
+`$PREFIX/lib/tuicon/plugins`; the individual `install-html-plugin`,
+`install-javascript-plugin`, `install-css-plugin`, `install-bash-plugin`,
+`install-php-plugin`, and `install-twig-plugin` targets are also available.
+Installation does not make a plugin trusted or enable directory scanning; each
+exact `.so` path must be supplied or chosen in Editor Settings once. Select
+Always in the approval prompt to enable verified automatic loading on
+subsequent starts.
 
 ## Lint
 

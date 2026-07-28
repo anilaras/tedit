@@ -96,6 +96,28 @@ static bool test_text_editor(void) {
         if (editor.cursor != 12U) goto fail;
     }
     {
+        static const uint8_t folded[] =
+            "outer {\n"
+            "  hidden();\n"
+            "}\n"
+            "after();\n";
+        size_t after_line;
+        if (!tuicon_editor_new_text(&editor, folded, sizeof(folded) - 1U,
+                                    false) ||
+            !tuicon_editor_fold_range(&editor, 0U, &after_line) ||
+            after_line != 2U || !tuicon_editor_toggle_fold(&editor, 0U) ||
+            !tuicon_editor_line_is_folded(&editor, 0U) ||
+            !tuicon_editor_line_is_hidden(&editor, 1U) ||
+            tuicon_editor_next_visible_line(&editor, 0U) != 3U ||
+            tuicon_editor_previous_visible_line(&editor, 3U) != 0U) goto fail;
+        editor.cursor = tuicon_document_line_start(&editor.document, 0U);
+        editor.preferred_column = SIZE_MAX;
+        tuicon_editor_move(&editor, TUICON_EDITOR_MOVE_DOWN, false);
+        if (editor.cursor != tuicon_document_line_start(&editor.document, 3U) ||
+            !tuicon_editor_toggle_fold(&editor, 0U) ||
+            tuicon_editor_line_is_hidden(&editor, 1U)) goto fail;
+    }
+    {
         static const uint8_t combined[] = {
             0x65U, 0xccU, 0x81U, ' ', 'e'
         };
@@ -117,6 +139,8 @@ static bool test_hex_editor(void) {
     TuiconEditor editor;
     static const uint8_t initial[] = { 0x10U, 0x20U };
     static const uint8_t expected[] = { 0xabU, 0x10U, 0x20U };
+    uint8_t rows[40];
+    size_t index;
     tuicon_editor_init(&editor, TUICON_EDITOR_HEX);
     if (!tuicon_document_set(&editor.document, initial, sizeof(initial))) goto fail;
     editor.insert_mode = true;
@@ -128,6 +152,18 @@ static bool test_hex_editor(void) {
     if (!tuicon_document_byte_at(&editor.document, 1U, &editor.pending_utf8[0]) ||
         editor.pending_utf8[0] != (uint8_t)'Z') goto fail;
     if (!tuicon_editor_undo(&editor) || !tuicon_editor_redo(&editor)) goto fail;
+    for (index = 0U; index < sizeof(rows); index++) rows[index] = (uint8_t)index;
+    if (!tuicon_document_set(&editor.document, rows, sizeof(rows))) goto fail;
+    editor.cursor = 37U;
+    editor.preferred_column = SIZE_MAX;
+    tuicon_editor_move(&editor, TUICON_EDITOR_MOVE_UP, false);
+    if (editor.cursor != 21U) goto fail;
+    tuicon_editor_move(&editor, TUICON_EDITOR_MOVE_DOWN, false);
+    if (editor.cursor != 37U) goto fail;
+    editor.cursor = 31U;
+    editor.preferred_column = SIZE_MAX;
+    tuicon_editor_move(&editor, TUICON_EDITOR_MOVE_DOWN, false);
+    if (editor.cursor != 40U) goto fail;
     tuicon_editor_destroy(&editor); return true;
 fail:
     tuicon_editor_destroy(&editor); return false;

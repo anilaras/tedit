@@ -23,7 +23,7 @@ visible.
 - `F1`: help
 - `F2`: Ports
 - `F3`: Serial Settings
-- `F4`: buffered serial HEX view/input
+- `F4`: HEX Send dialog
 - `F5`: refresh while Ports is open
 - `F6`: Capture Log
 - `Ctrl+O`: connect/disconnect
@@ -36,6 +36,10 @@ visible.
 `F1`-`F9` are always application actions. Other terminal keys are encoded for
 the peer, including xterm modifier sequences, CSI-u, modifyOtherKeys, cursor
 application mode, bracketed paste content, and `F10`-`F12`.
+
+The Ports, Serial Settings, HEX Send, Capture Log, Help, Rename, and Batch
+Send dialogs expose the keyboard operations as mouse buttons and include a
+clickable `Cancel` button.
 
 ## Text editor
 
@@ -55,6 +59,7 @@ application mode, bracketed paste content, and `F10`-`F12`.
 - `Ctrl+G`: go to one-based line
 - `Tab` / `Shift+Tab`: indent/unindent
 - `Insert`: insert/overwrite
+- `Ctrl+-`: collapse/expand the brace block on the current line
 - `F5`: line numbers
 - `F6`: lint; `Shift+F6` / `Alt+F6`: next/previous diagnostic
 - `F10`: editor settings, syntax choice, and syntax extension loaders
@@ -70,8 +75,9 @@ The command palette accepts `open`, `save`, `save-as`, `lines`, `lint`, `find`,
 
 Editor Settings uses Up/Down, Home/End, wheel, or click to select an item and
 Enter/click to apply it. It controls line numbers, auto-indent,
-insert/overwrite mode, syntax selection, and loading declarative or native
-syntax extensions. Native loading always stops at an explicit trust warning
+insert/overwrite mode, text wrap, text folding, syntax selection, and loading
+declarative or native syntax extensions. Text wrap is on by default and is
+visual only: it does not add newline bytes. Native loading always stops at an explicit trust warning
 before the shared object is executed.
 
 ## HEX editor
@@ -83,7 +89,8 @@ example `hex: DE AD BE EF`.
 
 ## Modals and mouse
 
-`Esc` cancels a modal. Dirty-close uses Save/Discard/Cancel. File conflicts use
+`Esc` cancels a modal, and every modal also has a clickable `Cancel` button.
+Dirty-close uses Save/Discard/Cancel. File conflicts use
 Overwrite/Reload/Save As/Cancel. Encoding failures use Convert to UTF-8/Save
 As/Cancel.
 
@@ -93,9 +100,9 @@ opens a selected directory. Backspace, Left, `Alt+Up`, `Ctrl+U`, or
 `[.. Parent]` opens the parent directory. `F5` toggles hidden files. Save As
 uses `Tab`/`Shift+Tab` to switch between the list and filename field.
 
-Mouse actions cover tabs, top-bar commands, text/byte selection, drag
-autoscroll, scrolling, and diagnostic navigation. Every primary mouse action
-also has a keyboard route.
+Mouse actions cover tabs, top-bar commands, text/byte selection, fold toggles,
+drag autoscroll, scrolling, diagnostic navigation, and every modal choice.
+Every primary mouse action also has a keyboard route.
 
 OSC52 clipboard publication is off by default. Start TUICON with `--osc52 on`
 only when the host terminal and its trust boundary are understood.

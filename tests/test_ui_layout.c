@@ -230,12 +230,12 @@ bool test_ui_layout(void) {
     if (!renderer.cursor_visible || renderer.cursor_style != TUICON_CURSOR_UNDERLINE) {
         tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
-    if ((renderer.current[(size_t)(ui.layout.terminal.y + ui.layout.terminal.height - 3) * 120U +
-                          (size_t)(ui.layout.terminal.x + 2 + 5 + 2)].attributes & TUICON_ATTR_UNDERLINE) == 0U) {
+    if ((renderer.current[(size_t)(ui.layout.custom_baud_popup.y + 4) * 120U +
+                          (size_t)(ui.layout.custom_baud_popup.x + 2 + 5 + 2)].attributes & TUICON_ATTR_UNDERLINE) == 0U) {
         tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
-    if (renderer.current[(size_t)(ui.layout.terminal.y + ui.layout.terminal.height - 3) * 120U +
-                         (size_t)(ui.layout.terminal.x + 2 + 5 + 2)].glyph != ' ') {
+    if (renderer.current[(size_t)(ui.layout.custom_baud_popup.y + 4) * 120U +
+                         (size_t)(ui.layout.custom_baud_popup.x + 2 + 5 + 2)].glyph != ' ') {
         tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial); return false;
     }
     ui.hex_open = false;

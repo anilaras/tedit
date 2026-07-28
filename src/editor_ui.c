@@ -22,7 +22,7 @@ enum {
     TUICON_EDITOR_COLOR_LINE_NUMBER = 90
 };
 
-enum { TUICON_EDITOR_SETTINGS_COUNT = 7 };
+enum { TUICON_EDITOR_SETTINGS_COUNT = 9 };
 
 static uint32_t tuicon_editor_ui_syntax_color(TuiconSyntaxStyle style) {
     switch (style) {
@@ -155,14 +155,241 @@ static bool tuicon_editor_ui_selected(const TuiconEditor *editor, size_t start, 
     return start < high && end > low;
 }
 
+static bool tuicon_editor_ui_line_grapheme(
+    const TuiconEditor *editor, size_t position, size_t end, size_t visual,
+    uint8_t buffer[TUICON_EDITOR_GRAPHEME_CAPACITY], uint8_t *first,
+    size_t *next, size_t *width) {
+    size_t available, copied;
+    if (!tuicon_document_byte_at(&editor->document, position, first)) return false;
+    if (*first == (uint8_t)'\t') {
+        *next = 1U;
+        *width = editor->tab_width - visual % editor->tab_width;
+        return true;
+    }
+    available = end - position;
+    if (available > TUICON_EDITOR_GRAPHEME_CAPACITY) {
+        available = TUICON_EDITOR_GRAPHEME_CAPACITY;
+    }
+    copied = tuicon_document_copy(&editor->document, position, buffer, available);
+    *next = tuicon_utf8_next_grapheme(buffer, copied, 0U);
+    if (*next == 0U || *next > copied) *next = 1U;
+    *width = (size_t)tuicon_utf8_grapheme_width(buffer, *next);
+    return true;
+}
+
+static size_t tuicon_editor_ui_wrap_rows(const TuiconEditor *editor,
+                                         size_t line, int columns) {
+    size_t position, end, visual = 0U, segment_column = 0U, count = 1U;
+    if (columns < 1) return 1U;
+    position = tuicon_document_line_start(&editor->document, line);
+    end = tuicon_document_line_end(&editor->document, line);
+    while (position < end) {
+        uint8_t buffer[TUICON_EDITOR_GRAPHEME_CAPACITY], first;
+        size_t next, width, display_width;
+        if (!tuicon_editor_ui_line_grapheme(
+                editor, position, end, visual, buffer, &first, &next,
+                &width)) {
+            break;
+        }
+        display_width = width > (size_t)columns ? (size_t)columns : width;
+        if (segment_column > 0U &&
+            display_width > (size_t)columns - segment_column) {
+            count++;
+            segment_column = 0U;
+        }
+        segment_column += display_width;
+        visual += width;
+        position += next;
+    }
+    return count;
+}
+
+static void tuicon_editor_ui_line_segment_start(
+    const TuiconEditor *editor, size_t line, int columns, size_t wanted_segment,
+    size_t *position_out, size_t *visual_out) {
+    size_t position, end, visual = 0U, segment = 0U, segment_column = 0U;
+    position = tuicon_document_line_start(&editor->document, line);
+    end = tuicon_document_line_end(&editor->document, line);
+    while (position < end && segment < wanted_segment) {
+        uint8_t buffer[TUICON_EDITOR_GRAPHEME_CAPACITY], first;
+        size_t next, width, display_width;
+        if (!tuicon_editor_ui_line_grapheme(
+                editor, position, end, visual, buffer, &first, &next,
+                &width)) {
+            break;
+        }
+        display_width = width > (size_t)columns ? (size_t)columns : width;
+        if (segment_column > 0U &&
+            display_width > (size_t)columns - segment_column) {
+            segment++;
+            segment_column = 0U;
+            continue;
+        }
+        segment_column += display_width;
+        visual += width;
+        position += next;
+    }
+    *position_out = position;
+    *visual_out = visual;
+}
+
+static size_t tuicon_editor_ui_offset_segment(const TuiconEditor *editor,
+                                               size_t line, size_t offset,
+                                               int columns) {
+    size_t position, end, visual = 0U, segment = 0U, segment_column = 0U;
+    position = tuicon_document_line_start(&editor->document, line);
+    end = tuicon_document_line_end(&editor->document, line);
+    while (position < end && position < offset) {
+        uint8_t buffer[TUICON_EDITOR_GRAPHEME_CAPACITY], first;
+        size_t next, width, display_width;
+        if (!tuicon_editor_ui_line_grapheme(
+                editor, position, end, visual, buffer, &first, &next,
+                &width)) {
+            break;
+        }
+        display_width = width > (size_t)columns ? (size_t)columns : width;
+        if (segment_column > 0U &&
+            display_width > (size_t)columns - segment_column) {
+            segment++;
+            segment_column = 0U;
+            continue;
+        }
+        segment_column += display_width;
+        visual += width;
+        position += next;
+    }
+    return segment;
+}
+
+static bool tuicon_editor_ui_wrap_row_location(
+    const TuiconEditor *editor, int columns, int row, size_t *line_out,
+    size_t *segment_out) {
+    size_t line = editor->scroll_line;
+    size_t segment = editor->scroll_wrap_row;
+    size_t line_count = tuicon_document_line_count(&editor->document);
+    while (row > 0 && line < line_count) {
+        size_t count = tuicon_editor_ui_wrap_rows(editor, line, columns);
+        if (segment + 1U < count) {
+            segment++;
+        } else {
+            size_t next = tuicon_editor_next_visible_line(editor, line);
+            if (next == line) break;
+            line = next;
+            segment = 0U;
+        }
+        row--;
+    }
+    *line_out = line;
+    *segment_out = segment;
+    return line < line_count;
+}
+
+static void tuicon_editor_ui_scroll_wrap_forward(TuiconEditor *editor,
+                                                  int columns) {
+    size_t count = tuicon_editor_ui_wrap_rows(
+        editor, editor->scroll_line, columns);
+    if (editor->scroll_wrap_row + 1U < count) {
+        editor->scroll_wrap_row++;
+    } else {
+        size_t next = tuicon_editor_next_visible_line(
+            editor, editor->scroll_line);
+        if (next != editor->scroll_line) {
+            editor->scroll_line = next;
+            editor->scroll_wrap_row = 0U;
+        }
+    }
+}
+
+static void tuicon_editor_ui_scroll_wrap_backward(TuiconEditor *editor,
+                                                   int columns) {
+    if (editor->scroll_wrap_row > 0U) {
+        editor->scroll_wrap_row--;
+    } else {
+        size_t previous = tuicon_editor_previous_visible_line(
+            editor, editor->scroll_line);
+        if (previous != editor->scroll_line) {
+            size_t count = tuicon_editor_ui_wrap_rows(editor, previous, columns);
+            editor->scroll_line = previous;
+            editor->scroll_wrap_row = count - 1U;
+        }
+    }
+}
+
 static void tuicon_editor_ui_keep_cursor_visible(TuiconEditor *editor, int rows, int columns) {
-    size_t line = 0U, column;
+    size_t line = 0U, column, visible_line, visible_rows = 0U;
     if (rows <= 0 || columns <= 0) return;
     tuicon_document_offset_position(&editor->document, editor->cursor, &line, NULL);
     column = tuicon_editor_line_visual_column(editor, line, editor->cursor);
-    if (line < editor->scroll_line) editor->scroll_line = line;
-    else if (line >= editor->scroll_line + (size_t)rows) {
-        editor->scroll_line = line - (size_t)rows + 1U;
+    while (editor->scroll_line > 0U &&
+           tuicon_editor_line_is_hidden(editor, editor->scroll_line)) {
+        editor->scroll_line = tuicon_editor_previous_visible_line(
+            editor, editor->scroll_line);
+    }
+    if (editor->wrap_text) {
+        size_t cursor_segment = tuicon_editor_ui_offset_segment(
+            editor, line, editor->cursor, columns);
+        size_t distance = 0U;
+        editor->scroll_column = 0U;
+        if (line < editor->scroll_line ||
+            tuicon_editor_line_is_hidden(editor, line)) {
+            editor->scroll_line = line;
+            editor->scroll_wrap_row =
+                cursor_segment >= (size_t)rows ?
+                cursor_segment - (size_t)rows + 1U : 0U;
+        } else if (line == editor->scroll_line) {
+            if (cursor_segment < editor->scroll_wrap_row) {
+                editor->scroll_wrap_row = cursor_segment;
+            } else if (cursor_segment >= editor->scroll_wrap_row +
+                                      (size_t)rows) {
+                editor->scroll_wrap_row = cursor_segment - (size_t)rows + 1U;
+            }
+        } else {
+            size_t scan_line = editor->scroll_line;
+            size_t scan_segment = editor->scroll_wrap_row;
+            while (scan_line != line && distance < (size_t)rows) {
+                size_t count = tuicon_editor_ui_wrap_rows(
+                    editor, scan_line, columns);
+                distance += count - scan_segment;
+                scan_line = tuicon_editor_next_visible_line(editor, scan_line);
+                if (scan_line == line || scan_line >=
+                    tuicon_document_line_count(&editor->document)) {
+                    break;
+                }
+                scan_segment = 0U;
+            }
+            if (scan_line != line ||
+                distance + cursor_segment >= (size_t)rows) {
+                editor->scroll_line = line;
+                editor->scroll_wrap_row =
+                    cursor_segment >= (size_t)rows ?
+                    cursor_segment - (size_t)rows + 1U : 0U;
+            }
+        }
+        editor->page_rows = (size_t)rows;
+        return;
+    }
+    editor->scroll_wrap_row = 0U;
+    if (line < editor->scroll_line) {
+        editor->scroll_line = line;
+    } else {
+        visible_line = editor->scroll_line;
+        while (visible_line != line && visible_rows < (size_t)rows) {
+            size_t next = tuicon_editor_next_visible_line(editor, visible_line);
+            if (next == visible_line) break;
+            visible_line = next;
+            visible_rows++;
+        }
+        if (visible_line != line || visible_rows >= (size_t)rows) {
+            size_t count = (size_t)rows > 0U ? (size_t)rows - 1U : 0U;
+            editor->scroll_line = line;
+            while (count > 0U) {
+                size_t previous = tuicon_editor_previous_visible_line(
+                    editor, editor->scroll_line);
+                if (previous == editor->scroll_line) break;
+                editor->scroll_line = previous;
+                count--;
+            }
+        }
     }
     if (column < editor->scroll_column) editor->scroll_column = column;
     else if (column >= editor->scroll_column + (size_t)columns) {
@@ -170,6 +397,23 @@ static void tuicon_editor_ui_keep_cursor_visible(TuiconEditor *editor, int rows,
     }
     editor->page_rows = (size_t)rows;
 }
+
+static size_t tuicon_editor_ui_visible_line_at_row(const TuiconEditor *editor,
+                                                    size_t first_line, int row) {
+    size_t line = first_line;
+    while (row > 0) {
+        size_t next = tuicon_editor_next_visible_line(editor, line);
+        if (next == line) break;
+        line = next;
+        row--;
+    }
+    return line;
+}
+
+static bool tuicon_editor_ui_render_wrapped_text(
+    TuiconEditor *editor, TuiconRenderer *renderer, TuiconRect rectangle,
+    int *cursor_x, int *cursor_y, size_t bracket_at, size_t bracket_match,
+    bool bracket_found);
 
 static bool tuicon_editor_ui_render_text(
     TuiconEditor *editor, TuiconRenderer *renderer, TuiconRect rectangle,
@@ -182,6 +426,7 @@ static bool tuicon_editor_ui_render_text(
     int rows = rectangle.height - 3;
     int columns = right - left;
     int row;
+    size_t line;
     bool cursor_found = false;
     size_t bracket_at = 0U, bracket_match = 0U;
     bool bracket_found = tuicon_editor_matching_bracket(
@@ -191,8 +436,13 @@ static bool tuicon_editor_ui_render_text(
     } else {
         editor->page_rows = (size_t)(rows > 0 ? rows : 1);
     }
+    if (editor->wrap_text) {
+        return tuicon_editor_ui_render_wrapped_text(
+            editor, renderer, rectangle, cursor_x, cursor_y, bracket_at,
+            bracket_match, bracket_found);
+    }
+    line = editor->scroll_line;
     for (row = 0; row < rows; row++) {
-        size_t line = editor->scroll_line + (size_t)row;
         size_t position, end, visual = 0U;
         size_t line_start, syntax_index = 0U;
         int x = left;
@@ -207,6 +457,16 @@ static bool tuicon_editor_ui_render_text(
                            TUICON_EDITOR_COLOR_LINE_NUMBER, TUICON_EDITOR_COLOR_PANEL_BG,
                            line == 0U || editor->cursor < editor->document.length ?
                            TUICON_ATTR_NONE : TUICON_ATTR_BOLD);
+        }
+        if (editor->folding_enabled) {
+            size_t end_line;
+            if (tuicon_editor_fold_range(editor, line, &end_line)) {
+                tuicon_ui_text(
+                    renderer, rectangle.x + 1, top + row, 1,
+                    tuicon_editor_line_is_folded(editor, line) ? "+" : "-",
+                    TUICON_EDITOR_COLOR_CYAN,
+                    TUICON_EDITOR_COLOR_PANEL_BG, TUICON_ATTR_BOLD);
+            }
         }
         line_start = tuicon_document_line_start(&editor->document, line);
         position = line_start;
@@ -281,6 +541,158 @@ static bool tuicon_editor_ui_render_text(
                 *cursor_y = top + row;
                 cursor_found = true;
             }
+        }
+        {
+            size_t next_line = tuicon_editor_next_visible_line(editor, line);
+            if (next_line == line) break;
+            line = next_line;
+        }
+    }
+    return cursor_found;
+}
+
+static bool tuicon_editor_ui_render_wrapped_text(
+    TuiconEditor *editor, TuiconRenderer *renderer, TuiconRect rectangle,
+    int *cursor_x, int *cursor_y, size_t bracket_at, size_t bracket_match,
+    bool bracket_found) {
+    size_t line_count = tuicon_document_line_count(&editor->document);
+    int gutter = editor->line_numbers ?
+                 tuicon_editor_ui_digits(line_count) + 2 : 0;
+    int left = rectangle.x + 2 + gutter;
+    int right = rectangle.x + rectangle.width - 2;
+    int top = rectangle.y + 2;
+    int rows = rectangle.height - 3;
+    int columns = right - left;
+    size_t line = editor->scroll_line;
+    size_t segment = editor->scroll_wrap_row;
+    int row = 0;
+    bool cursor_found = false;
+    if (columns < 1 || rows < 1) return false;
+    while (row < rows && line < line_count) {
+        size_t segment_count = tuicon_editor_ui_wrap_rows(
+            editor, line, columns);
+        size_t line_start = tuicon_document_line_start(&editor->document, line);
+        size_t end = tuicon_document_line_end(&editor->document, line);
+        if (segment >= segment_count) {
+            segment = 0U;
+            editor->scroll_wrap_row = 0U;
+        }
+        (void)tuicon_editor_ui_syntax_prepare(editor, line);
+        while (segment < segment_count && row < rows) {
+            size_t position, visual, syntax_index = 0U;
+            int x = left;
+            tuicon_editor_ui_line_segment_start(
+                editor, line, columns, segment, &position, &visual);
+            if (segment == 0U && editor->line_numbers) {
+                char number[32];
+                int number_length = snprintf(number, sizeof(number), "%zu",
+                                             line + 1U);
+                int number_x = rectangle.x + 1 + gutter - 1 -
+                               (number_length > 0 ? number_length : 0);
+                if (number_x < rectangle.x + 1) number_x = rectangle.x + 1;
+                tuicon_ui_text(renderer, number_x, top + row, gutter, number,
+                               TUICON_EDITOR_COLOR_LINE_NUMBER,
+                               TUICON_EDITOR_COLOR_PANEL_BG,
+                               line == 0U || editor->cursor < editor->document.length ?
+                               TUICON_ATTR_NONE : TUICON_ATTR_BOLD);
+            }
+            if (segment == 0U && editor->folding_enabled) {
+                size_t end_line;
+                if (tuicon_editor_fold_range(editor, line, &end_line)) {
+                    tuicon_ui_text(
+                        renderer, rectangle.x + 1, top + row, 1,
+                        tuicon_editor_line_is_folded(editor, line) ? "+" : "-",
+                        TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
+                        TUICON_ATTR_BOLD);
+                }
+            }
+            while (syntax_index < editor->syntax_span_count &&
+                   editor->syntax_spans[syntax_index].start +
+                   editor->syntax_spans[syntax_index].length <=
+                   position - line_start) {
+                syntax_index++;
+            }
+            while (position < end) {
+                uint8_t buffer[TUICON_EDITOR_GRAPHEME_CAPACITY], first;
+                size_t next, width, display_width;
+                uint8_t attributes;
+                uint32_t foreground = TUICON_EDITOR_COLOR_TEXT;
+                bool matching_bracket;
+                if (!tuicon_editor_ui_line_grapheme(
+                        editor, position, end, visual, buffer, &first, &next,
+                        &width)) {
+                    break;
+                }
+                display_width = width > (size_t)columns ?
+                                (size_t)columns : width;
+                if (x != left && display_width > (size_t)(right - x)) break;
+                attributes = tuicon_editor_ui_selected(
+                    editor, position, position + next) ?
+                    (uint8_t)(TUICON_ATTR_REVERSE | TUICON_ATTR_UNDERLINE) :
+                    TUICON_ATTR_NONE;
+                matching_bracket = bracket_found &&
+                                   (position == bracket_at ||
+                                    position == bracket_match);
+                while (syntax_index < editor->syntax_span_count &&
+                       editor->syntax_spans[syntax_index].start +
+                       editor->syntax_spans[syntax_index].length <=
+                       position - line_start) {
+                    syntax_index++;
+                }
+                if (syntax_index < editor->syntax_span_count &&
+                    editor->syntax_spans[syntax_index].start <=
+                    position - line_start &&
+                    editor->syntax_spans[syntax_index].start +
+                    editor->syntax_spans[syntax_index].length >
+                    position - line_start) {
+                    foreground = tuicon_editor_ui_syntax_color(
+                        editor->syntax_spans[syntax_index].style);
+                    if (editor->syntax_spans[syntax_index].style ==
+                        TUICON_SYNTAX_COMMENT) {
+                        attributes |= TUICON_ATTR_DIM;
+                    }
+                }
+                if (matching_bracket) {
+                    attributes |= (uint8_t)(TUICON_ATTR_REVERSE |
+                                            TUICON_ATTR_BOLD);
+                    foreground = TUICON_EDITOR_COLOR_YELLOW;
+                }
+                if (position == editor->cursor) {
+                    *cursor_x = x;
+                    *cursor_y = top + row;
+                    cursor_found = true;
+                }
+                if (first == (uint8_t)'\t') {
+                    size_t cell;
+                    for (cell = 0U; cell < display_width && x < right; cell++) {
+                        tuicon_renderer_put(
+                            renderer, x++, top + row, ' ', foreground,
+                            TUICON_EDITOR_COLOR_PANEL_BG, attributes);
+                    }
+                } else if (x + (int)width <= right) {
+                    (void)tuicon_renderer_put_utf8(
+                        renderer, x, top + row, buffer, next, (int)width,
+                        foreground, TUICON_EDITOR_COLOR_PANEL_BG, attributes);
+                    x += (int)width;
+                } else {
+                    break;
+                }
+                visual += width;
+                position += next;
+            }
+            if (editor->cursor == end && segment + 1U == segment_count) {
+                *cursor_x = x < right ? x : right - 1;
+                *cursor_y = top + row;
+                cursor_found = true;
+            }
+            segment++;
+            row++;
+        }
+        {
+            size_t next_line = tuicon_editor_next_visible_line(editor, line);
+            if (next_line == line) break;
+            line = next_line;
+            segment = 0U;
         }
     }
     return cursor_found;
@@ -391,6 +803,30 @@ static TuiconRect tuicon_editor_ui_modal_rect(
     };
 }
 
+static TuiconRect tuicon_editor_ui_footer_button(TuiconRect modal, int x,
+                                                 int width) {
+    return (TuiconRect){ modal.x + x, modal.y + modal.height - 2, width, 1 };
+}
+
+static TuiconRect tuicon_editor_ui_cancel_button(TuiconRect modal) {
+    return tuicon_editor_ui_footer_button(modal, modal.width - 12, 10);
+}
+
+static void tuicon_editor_ui_render_button(TuiconRenderer *renderer,
+                                           TuiconRect button,
+                                           const char *label) {
+    tuicon_ui_text(renderer, button.x, button.y, button.width, label,
+                   TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
+                   TUICON_ATTR_REVERSE);
+}
+
+static bool tuicon_editor_ui_hit_footer_button(TuiconRect modal, int x,
+                                               int width, int mouse_x,
+                                               int mouse_y) {
+    TuiconRect button = tuicon_editor_ui_footer_button(modal, x, width);
+    return tuicon_ui_hit(&button, mouse_x, mouse_y);
+}
+
 static void tuicon_editor_ui_setting_label(
     const TuiconEditor *editor, unsigned index,
     char *label, size_t capacity) {
@@ -412,18 +848,29 @@ static void tuicon_editor_ui_setting_label(
                        editor->insert_mode ? "Insert" : "Overwrite");
         break;
     case 3U:
-        (void)snprintf(label, capacity, "Syntax mode: %s", syntax_name);
+        (void)snprintf(label, capacity, "Text wrap: %s",
+                       editor->kind == TUICON_EDITOR_TEXT ?
+                       (editor->wrap_text ? "On" : "Off") :
+                       "Unavailable in HEX");
         break;
     case 4U:
+        (void)snprintf(label, capacity, "Text folding: %s",
+                       editor->kind == TUICON_EDITOR_TEXT ?
+                       (editor->folding_enabled ? "On" : "Off") : "Unavailable in HEX");
+        break;
+    case 5U:
+        (void)snprintf(label, capacity, "Syntax mode: %s", syntax_name);
+        break;
+    case 6U:
         (void)snprintf(label, capacity,
                        "Load declarative syntax definition (.tuicon-syntax)");
         break;
-    case 5U:
+    case 7U:
         (void)snprintf(label, capacity,
                        "Load native syntax plugin (.so) [UNSAFE]");
         break;
-    case 6U:
-        (void)snprintf(label, capacity, "Close settings");
+    case 8U:
+        (void)snprintf(label, capacity, "Close settings (or click Cancel)");
         break;
     default:
         if (capacity > 0U) label[0] = '\0';
@@ -437,10 +884,12 @@ static TuiconAction tuicon_editor_ui_setting_action(
     case 0U: return ACTION_EDITOR_TOGGLE_LINES;
     case 1U: return ACTION_EDITOR_TOGGLE_AUTO_INDENT;
     case 2U: return ACTION_EDITOR_TOGGLE_INSERT;
-    case 3U: return ACTION_EDITOR_SYNTAX_SELECT;
-    case 4U: return ACTION_EDITOR_LOAD_SYNTAX_DEFINITION;
-    case 5U: return ACTION_EDITOR_LOAD_SYNTAX_PLUGIN;
-    case 6U:
+    case 3U: return ACTION_EDITOR_TOGGLE_WRAP;
+    case 4U: return ACTION_EDITOR_TOGGLE_FOLDING;
+    case 5U: return ACTION_EDITOR_SYNTAX_SELECT;
+    case 6U: return ACTION_EDITOR_LOAD_SYNTAX_DEFINITION;
+    case 7U: return ACTION_EDITOR_LOAD_SYNTAX_PLUGIN;
+    case 8U:
         editor->modal = TUICON_EDITOR_MODAL_NONE;
         return ACTION_NONE;
     default: return ACTION_NONE;
@@ -524,7 +973,7 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
             tuicon_ui_text(
                 renderer, modal.x + 3, modal.y + 4 + (int)row,
                 modal.width - 6, label,
-                option == 5U ? TUICON_EDITOR_COLOR_YELLOW :
+                option == 7U ? TUICON_EDITOR_COLOR_YELLOW :
                 TUICON_EDITOR_COLOR_TEXT,
                 TUICON_EDITOR_COLOR_PANEL_BG,
                 option == editor->modal_field ?
@@ -533,10 +982,12 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
         }
         tuicon_ui_text(
             renderer, modal.x + 2, modal.y + modal.height - 2,
-            modal.width - 4,
-            "Enter/click: apply  Home/End: first/last  Esc/F10: close",
+            modal.width - 16,
+            "Enter/click: apply  Home/End: first/last",
             TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
-            TUICON_ATTR_REVERSE);
+            TUICON_ATTR_NONE);
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_cancel_button(modal), "[ Cancel ]");
         *show_cursor = false;
         return;
     }
@@ -554,12 +1005,12 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
             renderer, modal.x + 2, modal.y + 5, modal.width - 4,
             editor->pending_path, TUICON_EDITOR_COLOR_TEXT,
             TUICON_EDITOR_COLOR_PANEL_BG, TUICON_ATTR_NONE);
-        tuicon_ui_text(
-            renderer, modal.x + 2, modal.y + modal.height - 2,
-            modal.width - 4,
-            "[O] Trust Once   [A] Always trust this exact file   [Esc] Cancel",
-            TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
-            TUICON_ATTR_REVERSE);
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 2, 8), "[ Once ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 12, 9), "[ Always ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_cancel_button(modal), "[ Cancel ]");
         *show_cursor = false;
         return;
     }
@@ -657,9 +1108,62 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
     } else {
         *show_cursor = false;
     }
-    tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2, modal.width - 4,
-                   footer, TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
-                   TUICON_ATTR_REVERSE);
+    tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2,
+                   modal.width - 16, footer, TUICON_EDITOR_COLOR_CYAN,
+                   TUICON_EDITOR_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    switch (editor->modal) {
+    case TUICON_EDITOR_MODAL_REPLACE:
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 2, 11),
+            "[ Replace ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 14, 7),
+            "[ All ]");
+        break;
+    case TUICON_EDITOR_MODAL_CLOSE_DIRTY:
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 2, 8), "[ Save ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 11, 11),
+            "[ Discard ]");
+        break;
+    case TUICON_EDITOR_MODAL_FILE_CONFLICT:
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 2, 13),
+            "[ Overwrite ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 16, 10),
+            "[ Reload ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 27, 11),
+            "[ Save As ]");
+        break;
+    case TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR:
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 2, 12),
+            "[ UTF-8 ]");
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 15, 11),
+            "[ Save As ]");
+        break;
+    case TUICON_EDITOR_MODAL_NONE:
+    case TUICON_EDITOR_MODAL_OPEN:
+    case TUICON_EDITOR_MODAL_SAVE_AS:
+    case TUICON_EDITOR_MODAL_FIND:
+    case TUICON_EDITOR_MODAL_GOTO:
+    case TUICON_EDITOR_MODAL_ENCODING:
+    case TUICON_EDITOR_MODAL_COMMAND_PALETTE:
+    case TUICON_EDITOR_MODAL_RENAME:
+    case TUICON_EDITOR_MODAL_SETTINGS:
+    case TUICON_EDITOR_MODAL_SYNTAX:
+    case TUICON_EDITOR_MODAL_PLUGIN_TRUST:
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_footer_button(modal, 2, 9),
+            "[ Apply ]");
+        break;
+    }
+    tuicon_editor_ui_render_button(
+        renderer, tuicon_editor_ui_cancel_button(modal), "[ Cancel ]");
 }
 
 static int tuicon_editor_ui_diagnostic_panel_height(const TuiconEditor *editor,
@@ -866,7 +1370,7 @@ void tuicon_editor_ui_render(TuiconUi *ui, TuiconEditor *editor, TuiconRenderer 
             "SELECTION   Shift+arrows | drag | double-click word | triple-click line",
             "MOVEMENT    Arrows/Home/End/Page | Ctrl+arrows words | Ctrl+Home/End doc",
             "VIEW        Wheel inspects independently | typing/movement returns to cursor",
-            "LAYOUT      F5 line numbers | Insert/overwrite | Tab/Shift+Tab indent",
+            "LAYOUT      F5 line numbers | Ctrl+- fold | click +/- in the gutter",
             "ANALYSIS    F6 lint | Shift/Alt+F6 diagnostics | Ctrl+P commands",
             "WORKSPACE   Ctrl+N text | Ctrl+T serial | Ctrl+W close | F8/F9/wheel",
             "SETTINGS    F10 settings | syntax choice | syntax extension loaders",
@@ -893,9 +1397,11 @@ void tuicon_editor_ui_render(TuiconUi *ui, TuiconEditor *editor, TuiconRenderer 
         }
         tuicon_ui_text(
             renderer, modal.x + 2, modal.y + modal.height - 2,
-            modal.width - 4, "Esc, Enter, or F1 closes help.",
+            modal.width - 16, "Esc, Enter, or F1 closes help.",
             TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
-            TUICON_ATTR_REVERSE);
+            TUICON_ATTR_NONE);
+        tuicon_editor_ui_render_button(
+            renderer, tuicon_editor_ui_cancel_button(modal), "[ Cancel ]");
         show_cursor = false;
     }
     tuicon_editor_ui_render_modal(editor, renderer, &cursor_x, &cursor_y, &show_cursor);
@@ -1021,21 +1527,50 @@ static size_t tuicon_editor_ui_input_next_grapheme(
         editor->input_cursor);
 }
 
+static TuiconAction tuicon_editor_ui_cancel_modal(TuiconEditor *editor) {
+    if (editor->modal == TUICON_EDITOR_MODAL_PLUGIN_TRUST) {
+        return ACTION_EDITOR_PLUGIN_CANCEL;
+    }
+    if (editor->modal == TUICON_EDITOR_MODAL_CLOSE_DIRTY) {
+        return ACTION_CLOSE_TAB_CANCEL;
+    }
+    if (editor->modal == TUICON_EDITOR_MODAL_FILE_CONFLICT) {
+        editor->has_pending_file = false;
+        editor->pending_encoding[0] = '\0';
+    }
+    editor->modal = TUICON_EDITOR_MODAL_NONE;
+    return ACTION_NONE;
+}
+
+static TuiconAction tuicon_editor_ui_submit_modal(TuiconEditor *editor) {
+    switch (editor->modal) {
+    case TUICON_EDITOR_MODAL_OPEN: return ACTION_EDITOR_APPLY_OPEN;
+    case TUICON_EDITOR_MODAL_SAVE_AS: return ACTION_EDITOR_APPLY_SAVE_AS;
+    case TUICON_EDITOR_MODAL_FIND:
+        if (!tuicon_editor_ui_commit_search(editor)) return ACTION_NONE;
+        editor->modal = TUICON_EDITOR_MODAL_NONE;
+        return ACTION_EDITOR_FIND_NEXT;
+    case TUICON_EDITOR_MODAL_GOTO: return ACTION_EDITOR_APPLY_GOTO;
+    case TUICON_EDITOR_MODAL_ENCODING: return ACTION_EDITOR_APPLY_OPEN;
+    case TUICON_EDITOR_MODAL_COMMAND_PALETTE: return ACTION_EDITOR_REPLACE;
+    case TUICON_EDITOR_MODAL_RENAME: return ACTION_APPLY_TAB_RENAME;
+    case TUICON_EDITOR_MODAL_SYNTAX: return ACTION_EDITOR_APPLY_SYNTAX;
+    case TUICON_EDITOR_MODAL_REPLACE:
+    case TUICON_EDITOR_MODAL_CLOSE_DIRTY:
+    case TUICON_EDITOR_MODAL_FILE_CONFLICT:
+    case TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR:
+    case TUICON_EDITOR_MODAL_SETTINGS:
+    case TUICON_EDITOR_MODAL_PLUGIN_TRUST:
+    case TUICON_EDITOR_MODAL_NONE: break;
+    }
+    return ACTION_NONE;
+}
+
 static TuiconAction tuicon_editor_ui_modal_action(TuiconUi *ui, TuiconEditor *editor,
                                                    const TuiconInputEvent *event) {
     (void)ui;
     if (event->key == TUICON_KEY_ESCAPE) {
-        if (editor->modal == TUICON_EDITOR_MODAL_PLUGIN_TRUST) {
-            return ACTION_EDITOR_PLUGIN_CANCEL;
-        }
-        if (editor->modal == TUICON_EDITOR_MODAL_CLOSE_DIRTY) {
-            return ACTION_CLOSE_TAB_CANCEL;
-        }
-        if (editor->modal == TUICON_EDITOR_MODAL_FILE_CONFLICT) {
-            editor->has_pending_file = false;
-            editor->pending_encoding[0] = '\0';
-        }
-        editor->modal = TUICON_EDITOR_MODAL_NONE; return ACTION_NONE;
+        return tuicon_editor_ui_cancel_modal(editor);
     }
     if (editor->modal == TUICON_EDITOR_MODAL_SETTINGS) {
         if (event->key == TUICON_KEY_F10) {
@@ -1187,27 +1722,8 @@ static TuiconAction tuicon_editor_ui_modal_action(TuiconUi *ui, TuiconEditor *ed
     }
     if (event->key == TUICON_KEY_HOME) { editor->input_cursor = 0U; return ACTION_NONE; }
     if (event->key == TUICON_KEY_END) { editor->input_cursor = editor->input_length; return ACTION_NONE; }
-    if (event->key != TUICON_KEY_ENTER) return ACTION_NONE;
-    switch (editor->modal) {
-    case TUICON_EDITOR_MODAL_OPEN: return ACTION_EDITOR_APPLY_OPEN;
-    case TUICON_EDITOR_MODAL_SAVE_AS: return ACTION_EDITOR_APPLY_SAVE_AS;
-    case TUICON_EDITOR_MODAL_FIND:
-        if (!tuicon_editor_ui_commit_search(editor)) return ACTION_NONE;
-        editor->modal = TUICON_EDITOR_MODAL_NONE; return ACTION_EDITOR_FIND_NEXT;
-    case TUICON_EDITOR_MODAL_GOTO: return ACTION_EDITOR_APPLY_GOTO;
-    case TUICON_EDITOR_MODAL_ENCODING: return ACTION_EDITOR_APPLY_OPEN;
-    case TUICON_EDITOR_MODAL_COMMAND_PALETTE: return ACTION_EDITOR_REPLACE;
-    case TUICON_EDITOR_MODAL_RENAME: return ACTION_APPLY_TAB_RENAME;
-    case TUICON_EDITOR_MODAL_SYNTAX: return ACTION_EDITOR_APPLY_SYNTAX;
-    case TUICON_EDITOR_MODAL_REPLACE:
-    case TUICON_EDITOR_MODAL_CLOSE_DIRTY:
-    case TUICON_EDITOR_MODAL_FILE_CONFLICT:
-    case TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR:
-    case TUICON_EDITOR_MODAL_SETTINGS:
-    case TUICON_EDITOR_MODAL_PLUGIN_TRUST:
-    case TUICON_EDITOR_MODAL_NONE: break;
-    }
-    return ACTION_NONE;
+    return event->key == TUICON_KEY_ENTER ?
+           tuicon_editor_ui_submit_modal(editor) : ACTION_NONE;
 }
 
 static size_t tuicon_editor_ui_mouse_offset(const TuiconUi *ui, const TuiconEditor *editor,
@@ -1235,14 +1751,29 @@ static size_t tuicon_editor_ui_mouse_offset(const TuiconUi *ui, const TuiconEdit
         }
     }
     {
-        size_t line = editor->scroll_line + (size_t)row;
+        size_t line;
+        size_t segment = 0U;
         int gutter = editor->line_numbers ?
                      tuicon_editor_ui_digits(tuicon_document_line_count(&editor->document)) + 2 : 0;
         int columns = ui->layout.terminal.width - 4 - gutter;
         int column = mouse_x - (ui->layout.terminal.x + 2 + gutter);
+        size_t position, visual;
         if (column < 0) column = 0;
         if (columns < 1) columns = 1;
         if (column >= columns) column = columns - 1;
+        if (editor->wrap_text) {
+            if (!tuicon_editor_ui_wrap_row_location(
+                    editor, columns, row, &line, &segment)) {
+                return editor->document.length;
+            }
+            tuicon_editor_ui_line_segment_start(
+                editor, line, columns, segment, &position, &visual);
+            (void)position;
+            return tuicon_editor_offset_for_column(
+                editor, line, visual + (size_t)column);
+        }
+        line = tuicon_editor_ui_visible_line_at_row(
+            editor, editor->scroll_line, row);
         if (line >= tuicon_document_line_count(&editor->document)) return editor->document.length;
         return tuicon_editor_offset_for_column(editor, line,
                                                editor->scroll_column + (size_t)column);
@@ -1259,17 +1790,36 @@ static void tuicon_editor_ui_drag_autoscroll(
     size_t line_count = tuicon_document_line_count(&editor->document);
     if (rows < 1) rows = 1;
     if (mouse_y < top) {
-        if (editor->scroll_line > 0U) editor->scroll_line--;
-    } else if (mouse_y >= top + rows &&
-               editor->scroll_line + (size_t)rows < line_count) {
-        editor->scroll_line++;
+        if (editor->kind == TUICON_EDITOR_TEXT && editor->wrap_text) {
+            int gutter = editor->line_numbers ?
+                         tuicon_editor_ui_digits(line_count) + 2 : 0;
+            int columns = ui->layout.terminal.width - 4 - gutter;
+            if (columns < 1) columns = 1;
+            tuicon_editor_ui_scroll_wrap_backward(editor, columns);
+        } else {
+            editor->scroll_line = tuicon_editor_previous_visible_line(
+                editor, editor->scroll_line);
+        }
+    } else if (mouse_y >= top + rows) {
+        if (editor->kind == TUICON_EDITOR_TEXT && editor->wrap_text) {
+            int gutter = editor->line_numbers ?
+                         tuicon_editor_ui_digits(line_count) + 2 : 0;
+            int columns = ui->layout.terminal.width - 4 - gutter;
+            if (columns < 1) columns = 1;
+            tuicon_editor_ui_scroll_wrap_forward(editor, columns);
+        } else if (editor->scroll_line + (size_t)rows < line_count) {
+            editor->scroll_line = tuicon_editor_next_visible_line(
+                editor, editor->scroll_line);
+        }
     }
     if (editor->kind == TUICON_EDITOR_TEXT) {
         int gutter = editor->line_numbers ?
                      tuicon_editor_ui_digits(line_count) + 2 : 0;
         int left = ui->layout.terminal.x + 2 + gutter;
         int right = ui->layout.terminal.x + ui->layout.terminal.width - 2;
-        if (mouse_x < left) {
+        if (editor->wrap_text) {
+            editor->scroll_column = 0U;
+        } else if (mouse_x < left) {
             if (editor->scroll_column > 0U) editor->scroll_column--;
         } else if (mouse_x >= right &&
                    editor->scroll_column < SIZE_MAX) {
@@ -1334,6 +1884,32 @@ TuiconAction tuicon_editor_ui_input_action(TuiconUi *ui, TuiconEditor *editor,
                    ACTION_SWITCH_TAB_PREVIOUS :
                    ACTION_SWITCH_TAB_NEXT;
         }
+        if (ui->help_open) {
+            int rows = ui->layout.status.y + ui->layout.status.height;
+            TuiconRect help = {
+                1, rows / 6,
+                ui->layout.status.width - 2,
+                rows * 2 / 3
+            };
+            if (event->mouse_pressed &&
+                tuicon_editor_ui_hit_footer_button(
+                    help, help.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) {
+                ui->help_open = false;
+            }
+            return ACTION_NONE;
+        }
+        if (editor->modal != TUICON_EDITOR_MODAL_NONE && event->mouse_pressed) {
+            TuiconRect modal = tuicon_editor_ui_modal_rect(
+                ui->layout.status.width,
+                ui->layout.status.y + ui->layout.status.height,
+                editor->modal);
+            if (tuicon_editor_ui_hit_footer_button(
+                    modal, modal.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) {
+                return tuicon_editor_ui_cancel_modal(editor);
+            }
+        }
         if (editor->modal == TUICON_EDITOR_MODAL_SETTINGS) {
             TuiconRect settings = tuicon_editor_ui_modal_rect(
                 ui->layout.status.width,
@@ -1349,12 +1925,21 @@ TuiconAction tuicon_editor_ui_input_action(TuiconUi *ui, TuiconEditor *editor,
                     TUICON_EDITOR_SETTINGS_COUNT;
                 return ACTION_NONE;
             }
-            if (event->mouse_pressed &&
-                event->mouse_y >= settings.y + 4 &&
-                event->mouse_y < settings.y + 4 +
-                TUICON_EDITOR_SETTINGS_COUNT) {
-                editor->modal_field =
-                    (unsigned)(event->mouse_y - settings.y - 4);
+            if (event->mouse_pressed) {
+                size_t visible = settings.height > 6 ?
+                                 (size_t)(settings.height - 6) : 0U;
+                size_t start = 0U;
+                if ((size_t)editor->modal_field >= visible && visible > 0U) {
+                    start = (size_t)editor->modal_field - visible + 1U;
+                }
+                if (event->mouse_y < settings.y + 4 ||
+                    event->mouse_y >= settings.y + 4 + (int)visible ||
+                    start + (size_t)(event->mouse_y - settings.y - 4) >=
+                    TUICON_EDITOR_SETTINGS_COUNT) {
+                    return ACTION_NONE;
+                }
+                editor->modal_field = (unsigned)(start +
+                    (size_t)(event->mouse_y - settings.y - 4));
                 return tuicon_editor_ui_setting_action(editor);
             }
             return ACTION_NONE;
@@ -1364,20 +1949,102 @@ TuiconAction tuicon_editor_ui_input_action(TuiconUi *ui, TuiconEditor *editor,
                 ui->layout.status.width,
                 ui->layout.status.y + ui->layout.status.height,
                 editor->modal);
-            if (!event->mouse_pressed ||
-                !tuicon_ui_hit(&warning,
-                               event->mouse_x, event->mouse_y) ||
-                event->mouse_y !=
-                warning.y + warning.height - 2) {
+            if (!event->mouse_pressed) {
                 return ACTION_NONE;
             }
-            if (event->mouse_x < warning.x + 19) {
+            if (tuicon_editor_ui_hit_footer_button(
+                    warning, 2, 8, event->mouse_x, event->mouse_y)) {
                 return ACTION_EDITOR_PLUGIN_TRUST_ONCE;
             }
-            if (event->mouse_x < warning.x + 54) {
+            if (tuicon_editor_ui_hit_footer_button(
+                    warning, 12, 9, event->mouse_x, event->mouse_y)) {
                 return ACTION_EDITOR_PLUGIN_TRUST_ALWAYS;
             }
-            return ACTION_EDITOR_PLUGIN_CANCEL;
+            return ACTION_NONE;
+        }
+        if (editor->modal != TUICON_EDITOR_MODAL_NONE) {
+            TuiconRect modal = tuicon_editor_ui_modal_rect(
+                ui->layout.status.width,
+                ui->layout.status.y + ui->layout.status.height,
+                editor->modal);
+            TuiconRect apply = tuicon_editor_ui_footer_button(modal, 2, 9);
+            if (!event->mouse_pressed) return ACTION_NONE;
+            switch (editor->modal) {
+            case TUICON_EDITOR_MODAL_REPLACE:
+                if (event->mouse_y == modal.y + 4) {
+                    tuicon_editor_ui_replace_switch(editor, 0U);
+                    return ACTION_NONE;
+                }
+                if (event->mouse_y == modal.y + 6) {
+                    tuicon_editor_ui_replace_switch(editor, 1U);
+                    return ACTION_NONE;
+                }
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 2, 11, event->mouse_x, event->mouse_y)) {
+                    tuicon_editor_ui_replace_commit(editor);
+                    editor->modal = TUICON_EDITOR_MODAL_NONE;
+                    return ACTION_EDITOR_REPLACE_CURRENT;
+                }
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 14, 7, event->mouse_x, event->mouse_y)) {
+                    tuicon_editor_ui_replace_commit(editor);
+                    editor->modal = TUICON_EDITOR_MODAL_NONE;
+                    return ACTION_EDITOR_REPLACE_ALL;
+                }
+                return ACTION_NONE;
+            case TUICON_EDITOR_MODAL_CLOSE_DIRTY:
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 2, 8, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_SAVE_CLOSE;
+                }
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 11, 11, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_DISCARD_CLOSE;
+                }
+                return ACTION_NONE;
+            case TUICON_EDITOR_MODAL_FILE_CONFLICT:
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 2, 13, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_OVERWRITE;
+                }
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 16, 10, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_RELOAD;
+                }
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 27, 11, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_SAVE_AS;
+                }
+                return ACTION_NONE;
+            case TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR:
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 2, 12, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_CONVERT_UTF8;
+                }
+                if (tuicon_editor_ui_hit_footer_button(
+                        modal, 15, 11, event->mouse_x, event->mouse_y)) {
+                    return ACTION_EDITOR_SAVE_AS;
+                }
+                return ACTION_NONE;
+            case TUICON_EDITOR_MODAL_OPEN:
+            case TUICON_EDITOR_MODAL_SAVE_AS:
+            case TUICON_EDITOR_MODAL_FIND:
+            case TUICON_EDITOR_MODAL_GOTO:
+            case TUICON_EDITOR_MODAL_ENCODING:
+            case TUICON_EDITOR_MODAL_COMMAND_PALETTE:
+            case TUICON_EDITOR_MODAL_RENAME:
+            case TUICON_EDITOR_MODAL_SYNTAX:
+                if (event->mouse_y == modal.y + 4) {
+                    editor->input_cursor = editor->input_length;
+                    return ACTION_NONE;
+                }
+                return tuicon_ui_hit(&apply, event->mouse_x, event->mouse_y) ?
+                       tuicon_editor_ui_submit_modal(editor) : ACTION_NONE;
+            case TUICON_EDITOR_MODAL_NONE:
+            case TUICON_EDITOR_MODAL_SETTINGS:
+            case TUICON_EDITOR_MODAL_PLUGIN_TRUST: break;
+            }
+            return ACTION_NONE;
         }
         if (panel_height > 0 && event->mouse_y >= panel_y) {
             size_t visible = panel_height > 2 ? (size_t)(panel_height - 2) : 0U;
@@ -1402,11 +2069,42 @@ TuiconAction tuicon_editor_ui_input_action(TuiconUi *ui, TuiconEditor *editor,
         if (event->mouse_wheel) {
             editor->viewport_detached = true;
             if (event->mouse_button == 0) {
-                editor->scroll_line = editor->scroll_line > 3U ? editor->scroll_line - 3U : 0U;
+                unsigned step;
+                for (step = 0U; step < 3U; step++) {
+                    if (editor->kind == TUICON_EDITOR_TEXT &&
+                        editor->wrap_text) {
+                        int gutter = editor->line_numbers ?
+                                     tuicon_editor_ui_digits(
+                                         tuicon_document_line_count(
+                                             &editor->document)) + 2 : 0;
+                        int columns = ui->layout.terminal.width - 4 - gutter;
+                        if (columns < 1) columns = 1;
+                        tuicon_editor_ui_scroll_wrap_backward(editor, columns);
+                    } else {
+                        size_t previous = tuicon_editor_previous_visible_line(
+                            editor, editor->scroll_line);
+                        if (previous == editor->scroll_line) break;
+                        editor->scroll_line = previous;
+                    }
+                }
             } else {
-                editor->scroll_line += 3U;
-                if (editor->scroll_line >= tuicon_document_line_count(&editor->document)) {
-                    editor->scroll_line = tuicon_document_line_count(&editor->document) - 1U;
+                unsigned step;
+                for (step = 0U; step < 3U; step++) {
+                    if (editor->kind == TUICON_EDITOR_TEXT &&
+                        editor->wrap_text) {
+                        int gutter = editor->line_numbers ?
+                                     tuicon_editor_ui_digits(
+                                         tuicon_document_line_count(
+                                             &editor->document)) + 2 : 0;
+                        int columns = ui->layout.terminal.width - 4 - gutter;
+                        if (columns < 1) columns = 1;
+                        tuicon_editor_ui_scroll_wrap_forward(editor, columns);
+                    } else {
+                        size_t next = tuicon_editor_next_visible_line(
+                            editor, editor->scroll_line);
+                        if (next == editor->scroll_line) break;
+                        editor->scroll_line = next;
+                    }
                 }
             }
             return ACTION_NONE;
@@ -1464,9 +2162,35 @@ TuiconAction tuicon_editor_ui_input_action(TuiconUi *ui, TuiconEditor *editor,
             return ACTION_SHOW_HELP;
         }
         if (tuicon_ui_hit(&ui->layout.terminal, event->mouse_x, event->mouse_y)) {
-            size_t line = editor->scroll_line +
-                          (size_t)(event->mouse_y > ui->layout.terminal.y + 2 ?
-                                   event->mouse_y - ui->layout.terminal.y - 2 : 0);
+            int row = event->mouse_y > ui->layout.terminal.y + 2 ?
+                      event->mouse_y - ui->layout.terminal.y - 2 : 0;
+            size_t line;
+            if (editor->kind == TUICON_EDITOR_HEX) {
+                line = editor->scroll_line + (size_t)row;
+            } else if (editor->wrap_text) {
+                int gutter = editor->line_numbers ?
+                             tuicon_editor_ui_digits(
+                                 tuicon_document_line_count(
+                                     &editor->document)) + 2 : 0;
+                int columns = ui->layout.terminal.width - 4 - gutter;
+                size_t segment;
+                if (columns < 1) columns = 1;
+                if (!tuicon_editor_ui_wrap_row_location(
+                        editor, columns, row, &line, &segment)) {
+                    return ACTION_NONE;
+                }
+                (void)segment;
+            } else {
+                line = tuicon_editor_ui_visible_line_at_row(
+                    editor, editor->scroll_line, row);
+            }
+            size_t fold_end;
+            if (editor->kind == TUICON_EDITOR_TEXT && editor->folding_enabled &&
+                event->mouse_x == ui->layout.terminal.x + 1 &&
+                tuicon_editor_fold_range(editor, line, &fold_end)) {
+                editor->pending_fold_line = line;
+                return ACTION_EDITOR_TOGGLE_FOLD;
+            }
             tuicon_editor_ui_click_count(editor, event->mouse_x, event->mouse_y);
             editor->pending_target = tuicon_editor_ui_mouse_offset(ui, editor, event->mouse_x, event->mouse_y);
             editor->pending_extend_selection = false;
@@ -1527,6 +2251,7 @@ TuiconAction tuicon_editor_ui_input_action(TuiconUi *ui, TuiconEditor *editor,
         case 24: return ACTION_EDITOR_CUT;
         case 25: return ACTION_EDITOR_REDO;
         case 26: return ACTION_EDITOR_UNDO;
+        case 31: return ACTION_EDITOR_TOGGLE_FOLD;
         default: return ACTION_NONE;
         }
     }

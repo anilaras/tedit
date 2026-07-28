@@ -142,6 +142,40 @@ void tuicon_ui_box(TuiconRenderer *renderer, TuiconRect rectangle, const char *t
                    TUICON_COLOR_PANEL_BG, attributes);
 }
 
+static TuiconRect tuicon_ui_footer_button(TuiconRect modal, int x, int width) {
+    return (TuiconRect){ modal.x + x, modal.y + modal.height - 2, width, 1 };
+}
+
+static TuiconRect tuicon_ui_cancel_button(TuiconRect modal) {
+    return tuicon_ui_footer_button(modal, modal.width - 12, 10);
+}
+
+static bool tuicon_ui_hit_footer_button(TuiconRect modal, int x, int width,
+                                        int mouse_x, int mouse_y) {
+    TuiconRect button = tuicon_ui_footer_button(modal, x, width);
+    return tuicon_ui_hit(&button, mouse_x, mouse_y);
+}
+
+static void tuicon_ui_render_button(TuiconRenderer *renderer, TuiconRect button,
+                                    const char *label) {
+    tuicon_ui_text(renderer, button.x, button.y, button.width, label,
+                   TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG,
+                   TUICON_ATTR_REVERSE);
+}
+
+static TuiconRect tuicon_ui_capture_log_modal(const TuiconUi *ui) {
+    int columns = ui->layout.status.width;
+    int rows = ui->layout.status.y + ui->layout.status.height;
+    return (TuiconRect){ columns / 4, rows / 4, columns / 2, rows / 2 };
+}
+
+static TuiconRect tuicon_ui_help_modal(const TuiconUi *ui) {
+    int columns = ui->layout.status.width;
+    int rows = ui->layout.status.y + ui->layout.status.height;
+    return (TuiconRect){ columns / 6, rows / 5, columns * 2 / 3,
+                         rows * 3 / 5 };
+}
+
 static const char *tuicon_ui_parity_name(TuiconParity parity) {
     return parity == TUICON_PARITY_EVEN ? "Even" : parity == TUICON_PARITY_ODD ? "Odd" : "None";
 }
@@ -581,8 +615,10 @@ void tuicon_ui_render_new_tab_menu(const TuiconUi *ui, TuiconRenderer *renderer)
                    "[H] Binary HEX editor", TUICON_COLOR_YELLOW,
                    TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
     tuicon_ui_text(renderer, modal.x + 3, modal.y + modal.height - 2,
-                   modal.width - 6, "Click an item or press S/T/H; Esc cancels.",
+                   modal.width - 17, "Click an item or press S/T/H.",
                    TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    tuicon_ui_render_button(
+        renderer, tuicon_ui_cancel_button(modal), "[ Cancel ]");
 }
 
 TuiconAction tuicon_ui_new_tab_menu_action(TuiconUi *ui,
@@ -612,6 +648,11 @@ TuiconAction tuicon_ui_new_tab_menu_action(TuiconUi *ui,
     if (modal.width > columns - 2) modal.width = columns - 2;
     if (modal.height > rows - 3) modal.height = rows - 3;
     if (!tuicon_ui_hit(&modal, event->mouse_x, event->mouse_y)) return ACTION_NONE;
+    if (tuicon_ui_hit_footer_button(modal, modal.width - 12, 10,
+                                    event->mouse_x, event->mouse_y)) {
+        ui->new_tab_menu_open = false;
+        return ACTION_NONE;
+    }
     ui->new_tab_menu_open = false;
     if (event->mouse_y >= modal.y + 1 && event->mouse_y <= modal.y + 3) {
         return ACTION_NEW_TAB;
@@ -705,6 +746,27 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
                        ACTION_SWITCH_TAB_PREVIOUS :
                        ACTION_SWITCH_TAB_NEXT;
             }
+            if (ui->settings_choice_open) {
+                size_t count = tuicon_ui_setting_options(
+                    ui->setting_index, NULL, 0U);
+                if (count > 0U) {
+                    ui->setting_choice = event->mouse_button == 0 ?
+                        (ui->setting_choice == 0U ? (unsigned)count - 1U :
+                         ui->setting_choice - 1U) :
+                        (ui->setting_choice + 1U) % (unsigned)count;
+                    tuicon_ui_keep_choice_visible(ui);
+                }
+                return ACTION_NONE;
+            }
+            if (ui->settings_open) {
+                return event->mouse_button == 0 ?
+                       ACTION_SETTING_SELECT_PREVIOUS :
+                       ACTION_SETTING_SELECT_NEXT;
+            }
+            if (ui->ports_open) {
+                return event->mouse_button == 0 ?
+                       ACTION_PORT_SELECT_PREVIOUS : ACTION_PORT_SELECT_NEXT;
+            }
             return event->mouse_button == 0 ?
                    ACTION_SCROLL_UP : ACTION_SCROLL_DOWN;
         }
@@ -715,31 +777,59 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
             if (!event->mouse_pressed) return ACTION_SELECTION_END;
         }
         if (!event->mouse_pressed) return ACTION_NONE;
-        if (ui->help_open) return ACTION_CLOSE_MODAL;
+        if (ui->help_open) {
+            TuiconRect modal = tuicon_ui_help_modal(ui);
+            return tuicon_ui_hit_footer_button(modal, modal.width - 12, 10,
+                                               event->mouse_x, event->mouse_y) ?
+                   ACTION_CLOSE_MODAL : ACTION_NONE;
+        }
         if (ui->rename_open) {
-            if (tuicon_ui_hit(&ui->layout.custom_baud_popup, event->mouse_x, event->mouse_y) &&
-                event->mouse_y >= ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 3) {
+            if (tuicon_ui_hit_footer_button(ui->layout.custom_baud_popup, 2, 9,
+                                             event->mouse_x, event->mouse_y)) {
                 return ACTION_APPLY_TAB_RENAME;
+            }
+            if (tuicon_ui_hit_footer_button(
+                    ui->layout.custom_baud_popup,
+                    ui->layout.custom_baud_popup.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) {
+                return ACTION_CLOSE_TAB_CANCEL;
             }
             return ACTION_NONE;
         }
         if (ui->close_confirm_open) {
-            if (tuicon_ui_hit(&ui->layout.custom_baud_popup, event->mouse_x, event->mouse_y)) {
-                return event->mouse_y >= ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 3
-                           ? ACTION_CLOSE_TAB_CONFIRM : ACTION_CLOSE_TAB_CANCEL;
+            if (tuicon_ui_hit_footer_button(ui->layout.custom_baud_popup, 2, 9,
+                                             event->mouse_x, event->mouse_y)) {
+                return ACTION_CLOSE_TAB_CONFIRM;
             }
+            if (tuicon_ui_hit_footer_button(
+                    ui->layout.custom_baud_popup,
+                    ui->layout.custom_baud_popup.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) return ACTION_CLOSE_TAB_CANCEL;
             return ACTION_NONE;
         }
         if (ui->log_open) {
-            int columns = ui->layout.terminal.width + 2;
-            int rows = ui->layout.status.y + ui->layout.status.height;
-            TuiconRect modal = { columns / 4, rows / 4, columns / 2, rows / 2 };
-            if (tuicon_ui_hit(&modal, event->mouse_x, event->mouse_y)) {
-                return event->mouse_y >= modal.y + modal.height - 3 ? ACTION_TOGGLE_LOGGING : ACTION_TOGGLE_LOG_FORMAT;
+            TuiconRect modal = tuicon_ui_capture_log_modal(ui);
+            if (tuicon_ui_hit_footer_button(modal, 2, 10,
+                                             event->mouse_x, event->mouse_y)) {
+                return ACTION_TOGGLE_LOGGING;
+            }
+            if (tuicon_ui_hit_footer_button(modal, 13, 10,
+                                             event->mouse_x, event->mouse_y)) {
+                return ACTION_TOGGLE_LOG_FORMAT;
+            }
+            if (tuicon_ui_hit_footer_button(modal, modal.width - 12, 10,
+                                             event->mouse_x, event->mouse_y)) {
+                return ACTION_TOGGLE_LOG_MENU;
             }
             return ACTION_NONE;
         }
         if (ui->settings_choice_open) {
+            if (tuicon_ui_hit_footer_button(
+                    ui->layout.settings_choice_popup,
+                    ui->layout.settings_choice_popup.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) {
+                return ACTION_OPEN_SETTING_CHOICES;
+            }
             if (tuicon_ui_hit(&ui->layout.settings_choice_popup, event->mouse_x, event->mouse_y)) {
                 size_t count = tuicon_ui_setting_options(ui->setting_index, NULL, 0U);
                 int row = event->mouse_y - ui->layout.settings_choice_popup.y - 2 + (int)ui->setting_choice_scroll;
@@ -751,9 +841,37 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
             return ACTION_NONE;
         }
         if (ui->custom_baud_open) {
-            if (tuicon_ui_hit(&ui->layout.custom_baud_popup, event->mouse_x, event->mouse_y) &&
-                event->mouse_y >= ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 3) {
+            if (tuicon_ui_hit_footer_button(ui->layout.custom_baud_popup, 2, 9,
+                                             event->mouse_x, event->mouse_y)) {
                 return ACTION_APPLY_CUSTOM_BAUD;
+            }
+            if (tuicon_ui_hit_footer_button(
+                    ui->layout.custom_baud_popup,
+                    ui->layout.custom_baud_popup.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) return ACTION_OPEN_CUSTOM_BAUD;
+            return ACTION_NONE;
+        }
+        if (ui->hex_open) {
+            if (tuicon_ui_hit_footer_button(ui->layout.custom_baud_popup, 2, 8,
+                                             event->mouse_x, event->mouse_y)) {
+                return ACTION_SEND_HEX;
+            }
+            if (tuicon_ui_hit_footer_button(
+                    ui->layout.custom_baud_popup,
+                    ui->layout.custom_baud_popup.width - 12, 10,
+                    event->mouse_x, event->mouse_y)) return ACTION_TOGGLE_HEX;
+            return ACTION_NONE;
+        }
+        if (ui->batch_send_open) {
+            int columns = ui->layout.status.width;
+            int rows = ui->layout.status.y + ui->layout.status.height;
+            TuiconRect modal = { columns / 8, rows / 5, columns * 3 / 4,
+                                 rows * 3 / 5 };
+            if (tuicon_ui_hit_footer_button(modal, 2, 8,
+                                             event->mouse_x, event->mouse_y)) return ACTION_SEND;
+            if (tuicon_ui_hit_footer_button(modal, modal.width - 12, 10,
+                                             event->mouse_x, event->mouse_y)) {
+                return ACTION_TOGGLE_BATCH_SEND;
             }
             return ACTION_NONE;
         }
@@ -767,7 +885,17 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
                            ? ACTION_CLOSE_TAB_REQUEST : ACTION_SELECT_TAB;
             }
         }
-        if (ui->ports_open && tuicon_ui_hit(&ui->layout.ports_popup, event->mouse_x, event->mouse_y)) {
+        if (ui->ports_open && tuicon_ui_hit_footer_button(
+                ui->layout.ports_popup,
+                ui->layout.ports_popup.width - 12, 10,
+                event->mouse_x, event->mouse_y)) {
+            return ACTION_TOGGLE_PORTS;
+        } else if (ui->settings_open && tuicon_ui_hit_footer_button(
+                       ui->layout.settings_popup,
+                       ui->layout.settings_popup.width - 12, 10,
+                       event->mouse_x, event->mouse_y)) {
+            return ACTION_TOGGLE_SETTINGS;
+        } else if (ui->ports_open && tuicon_ui_hit(&ui->layout.ports_popup, event->mouse_x, event->mouse_y)) {
             int row = event->mouse_y - ui->layout.ports_popup.y - 1;
             if (row >= 0 && (size_t)row < ui->port_count) {
                 ui->selected_port = (size_t)row;
@@ -982,8 +1110,10 @@ static void tuicon_ui_render_batch(TuiconUi *ui, TuiconRenderer *renderer, int *
             if (x >= right) { x = modal.x + 2; y++; }
         }
     }
-    tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2, modal.width - 4,
-                   "[ Enter: Send batch ]", TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+    tuicon_ui_render_button(
+        renderer, tuicon_ui_footer_button(modal, 2, 8), "[ Send ]");
+    tuicon_ui_render_button(
+        renderer, tuicon_ui_cancel_button(modal), "[ Cancel ]");
     if (x >= right) x = right - 1;
     if (y >= bottom) y = bottom - 1;
     if (cursor_x != NULL) *cursor_x = x;
@@ -1062,9 +1192,14 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                            index == ui->selected_port ? TUICON_COLOR_CYAN : TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG,
                            index == ui->selected_port ? TUICON_ATTR_REVERSE : TUICON_ATTR_NONE);
         }
-        tuicon_ui_text(renderer, ui->layout.ports_popup.x + 2, ui->layout.ports_popup.y + ui->layout.ports_popup.height - 2,
-                       ui->layout.ports_popup.width - 4, "F5 refresh  Click/Enter connect  Esc/F2 close", TUICON_COLOR_MUTED,
+        tuicon_ui_text(renderer, ui->layout.ports_popup.x + 2,
+                       ui->layout.ports_popup.y + ui->layout.ports_popup.height - 2,
+                       ui->layout.ports_popup.width - 16,
+                       "F5 refresh  Click/Enter connect", TUICON_COLOR_MUTED,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(ui->layout.ports_popup),
+            "[ Cancel ]");
     }
     if (ui->settings_open) {
         tuicon_ui_box(renderer, ui->layout.settings_popup, " Serial Settings ", true);
@@ -1089,8 +1224,11 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_text(renderer, ui->layout.settings_popup.x + 2,
                        ui->layout.settings_popup.y + (int)TUICON_UI_SETTING_COUNT + 4,
-                       ui->layout.settings_popup.width - 4, "Esc/F3 close", TUICON_COLOR_MUTED,
+                       ui->layout.settings_popup.width - 16, "Esc/F3 close", TUICON_COLOR_MUTED,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(ui->layout.settings_popup),
+            "[ Cancel ]");
     }
     if (ui->settings_choice_open) {
         const char *options[TUICON_SETTING_OPTION_CAPACITY];
@@ -1108,8 +1246,12 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
         }
         tuicon_ui_text(renderer, ui->layout.settings_choice_popup.x + 2,
                        ui->layout.settings_choice_popup.y + ui->layout.settings_choice_popup.height - 2,
-                       ui->layout.settings_choice_popup.width - 4, "Up/Down select  Enter/click apply  Esc cancel",
-                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+                       ui->layout.settings_choice_popup.width - 16,
+                       "Up/Down select  Enter/click apply",
+                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(ui->layout.settings_choice_popup),
+            "[ Cancel ]");
     }
     if (ui->rename_open) {
         TuiconRect input = { ui->layout.custom_baud_popup.x + 2, ui->layout.custom_baud_popup.y + 4,
@@ -1127,20 +1269,24 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
         cursor_y = input.y;
         if (cursor_x >= input.x + input.width) cursor_x = input.x + input.width - 1;
         show_cursor = true;
-        tuicon_ui_text(renderer, ui->layout.custom_baud_popup.x + 2,
-                       ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 2,
-                       ui->layout.custom_baud_popup.width - 4, "Enter/click: apply  Esc: cancel",
-                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_footer_button(ui->layout.custom_baud_popup, 2, 9),
+            "[ Apply ]");
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(ui->layout.custom_baud_popup),
+            "[ Cancel ]");
     }
     if (ui->close_confirm_open) {
         tuicon_ui_box(renderer, ui->layout.custom_baud_popup, " Close Terminal? ", true);
         tuicon_ui_text(renderer, ui->layout.custom_baud_popup.x + 2, ui->layout.custom_baud_popup.y + 3,
                        ui->layout.custom_baud_popup.width - 4, "The active serial connection will be closed.", TUICON_COLOR_YELLOW,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
-        tuicon_ui_text(renderer, ui->layout.custom_baud_popup.x + 2,
-                       ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 2,
-                       ui->layout.custom_baud_popup.width - 4, "Enter/click: close  Esc: cancel",
-                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_footer_button(ui->layout.custom_baud_popup, 2, 9),
+            "[ Close ]");
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(ui->layout.custom_baud_popup),
+            "[ Cancel ]");
     }
     if (ui->custom_baud_open) {
         TuiconRect input = { ui->layout.custom_baud_popup.x + 2, ui->layout.custom_baud_popup.y + 4,
@@ -1158,26 +1304,37 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
         cursor_y = input.y;
         if (cursor_x >= input.x + input.width) cursor_x = input.x + input.width - 1;
         show_cursor = true;
-        tuicon_ui_text(renderer, ui->layout.custom_baud_popup.x + 2,
-                       ui->layout.custom_baud_popup.y + ui->layout.custom_baud_popup.height - 2,
-                       ui->layout.custom_baud_popup.width - 4, "Enter/click: apply  Esc: cancel",
-                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_footer_button(ui->layout.custom_baud_popup, 2, 9),
+            "[ Apply ]");
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(ui->layout.custom_baud_popup),
+            "[ Cancel ]");
     }
     if (ui->hex_open) {
-        TuiconRect editor = { ui->layout.terminal.x + 2, ui->layout.terminal.y + ui->layout.terminal.height - 3,
-                              ui->layout.terminal.width - 4, 1 };
-        tuicon_ui_fill(renderer, editor, TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG);
-        tuicon_ui_text(renderer, editor.x, editor.y, editor.width,
-                       "HEX> ", TUICON_COLOR_YELLOW, TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
-        tuicon_ui_text(renderer, editor.x + 5, editor.y, editor.width - 5, ui->hex_editor,
-                       TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
-        cursor_x = editor.x + 5 + (int)ui->hex_editor_length;
-        cursor_y = editor.y;
-        if (cursor_x >= editor.x + editor.width) cursor_x = editor.x + editor.width - 1;
+        TuiconRect modal = ui->layout.custom_baud_popup;
+        TuiconRect input = { modal.x + 2, modal.y + 4, modal.width - 4, 1 };
+        tuicon_ui_box(renderer, modal, " HEX Send ", true);
+        tuicon_ui_text(renderer, modal.x + 2, modal.y + 2, modal.width - 4,
+                       "Enter hexadecimal bytes, separated by spaces or commas.",
+                       TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_fill(renderer, input, TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG);
+        tuicon_ui_text(renderer, input.x, input.y, input.width, "HEX> ",
+                       TUICON_COLOR_YELLOW, TUICON_COLOR_BLUE_BG, TUICON_ATTR_BOLD);
+        tuicon_ui_text(renderer, input.x + 5, input.y, input.width - 5,
+                       ui->hex_editor, TUICON_COLOR_TEXT,
+                       TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
+        cursor_x = input.x + 5 + (int)ui->hex_editor_length;
+        cursor_y = input.y;
+        if (cursor_x >= input.x + input.width) cursor_x = input.x + input.width - 1;
         show_cursor = true;
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_footer_button(modal, 2, 8), "[ Send ]");
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(modal), "[ Cancel ]");
     }
     if (ui->log_open) {
-        TuiconRect modal = { renderer->columns / 4, renderer->rows / 4, renderer->columns / 2, renderer->rows / 2 };
+        TuiconRect modal = tuicon_ui_capture_log_modal(ui);
         tuicon_ui_box(renderer, modal, " Capture Log ", true);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 2, modal.width - 4,
                        ui->logging_enabled ? "Logging: ON" : "Logging: OFF", TUICON_COLOR_YELLOW,
@@ -1187,17 +1344,19 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                        TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 6, modal.width - 4,
                        "File: ./tuicon-capture-tab-<id>.log (0600)", TUICON_COLOR_MUTED, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
-        tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2, modal.width - 4,
-                       "[ Enter: Toggle ]  [ Left/Right: Format ]  [ Esc/F6: Close ]",
-                       TUICON_COLOR_CYAN, TUICON_COLOR_PANEL_BG, TUICON_ATTR_REVERSE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_footer_button(modal, 2, 10), "[ Toggle ]");
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_footer_button(modal, 13, 10), "[ Format ]");
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(modal), "[ Cancel ]");
     }
     if (ui->batch_send_open) {
         tuicon_ui_render_batch(ui, renderer, &cursor_x, &cursor_y);
         show_cursor = true;
     }
     if (ui->help_open) {
-        TuiconRect modal = { renderer->columns / 6, renderer->rows / 5, renderer->columns * 2 / 3,
-                             renderer->rows * 3 / 5 };
+        TuiconRect modal = tuicon_ui_help_modal(ui);
         tuicon_ui_box(renderer, modal, " Help ", true);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 2, modal.width - 4,
                        "Terminal: Enter=CR, Backspace=DEL, Delete=CSI 3~, arrows/Home/End=CSI.", TUICON_COLOR_CYAN,
@@ -1211,6 +1370,8 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 6, modal.width - 4,
                        "Ctrl+N new text editor | Ctrl+T new serial terminal | Ctrl+W close tab",
                        TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+        tuicon_ui_render_button(
+            renderer, tuicon_ui_cancel_button(modal), "[ Cancel ]");
     }
     tuicon_ui_render_new_tab_menu(ui, renderer);
     if (ui->ports_open || (ui->settings_open && !ui->custom_baud_open) || ui->log_open || ui->help_open ||

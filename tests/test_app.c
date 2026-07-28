@@ -1,4 +1,6 @@
 #include "tuicon/app.h"
+#include "tuicon/plugin_trust.h"
+#include "tuicon/syntax_plugin.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -8,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -36,6 +39,34 @@ static bool test_app_noninteractive_startup(void) {
         waited = waitpid(child, &status, 0);
     } while (waited < 0 && errno == EINTR);
     return waited == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool test_app_enable_persistent_test_plugin(
+    const char *temporary, char *marker, size_t marker_capacity) {
+#if TUICON_HAVE_DLOPEN
+    TuiconSyntaxPluginIdentity identity;
+    char error[TUICON_APP_ERROR_CAPACITY];
+    struct stat status;
+    int result = snprintf(
+        marker, marker_capacity, "%s/plugin-loaded", temporary);
+    if (result < 0 || (size_t)result >= marker_capacity ||
+        !tuicon_syntax_plugin_inspect(
+            "build/test-fake-syntax.so", &identity,
+            error, sizeof(error)) ||
+        !tuicon_plugin_trust_add(&identity, error, sizeof(error)) ||
+        !tuicon_plugin_registry_add(&identity, error, sizeof(error)) ||
+        setenv("TUICON_TEST_PLUGIN_MARKER", marker, 1) != 0 ||
+        !test_app_noninteractive_startup() ||
+        stat(marker, &status) != 0 || status.st_size <= 0) {
+        return false;
+    }
+#else
+    (void)temporary;
+    (void)marker;
+    (void)marker_capacity;
+    if (!test_app_noninteractive_startup()) return false;
+#endif
+    return true;
 }
 
 static size_t test_app_strip_ansi(const uint8_t *input, size_t length,
@@ -209,6 +240,66 @@ static bool test_app_editor_default(void) {
 }
 
 bool test_app(void) {
-    return test_app_noninteractive_startup() &&
-           test_app_editor_default();
+    char temporary[] = "/tmp/tuicon-app-config-XXXXXX";
+    char directory[TUICON_FILE_PATH_CAPACITY];
+    char trust_path[TUICON_FILE_PATH_CAPACITY];
+    char registry_path[TUICON_FILE_PATH_CAPACITY];
+    char marker[TUICON_FILE_PATH_CAPACITY] = "";
+    const char *current_xdg = getenv("XDG_CONFIG_HOME");
+    const char *current_marker = getenv("TUICON_TEST_PLUGIN_MARKER");
+    char *saved_xdg = current_xdg != NULL ? strdup(current_xdg) : NULL;
+    char *saved_marker =
+        current_marker != NULL ? strdup(current_marker) : NULL;
+    bool had_xdg = current_xdg != NULL;
+    bool had_marker = current_marker != NULL;
+    bool ok;
+    int result;
+    if ((had_xdg && saved_xdg == NULL) ||
+        (had_marker && saved_marker == NULL)) {
+        free(saved_xdg);
+        free(saved_marker);
+        return false;
+    }
+    if (mkdtemp(temporary) == NULL ||
+        setenv("XDG_CONFIG_HOME", temporary, 1) != 0) {
+        (void)rmdir(temporary);
+        free(saved_xdg);
+        free(saved_marker);
+        return false;
+    }
+    ok = test_app_enable_persistent_test_plugin(
+             temporary, marker, sizeof(marker)) &&
+         test_app_editor_default();
+    result = snprintf(
+        directory, sizeof(directory), "%s/tuicon", temporary);
+    if (result >= 0 && (size_t)result < sizeof(directory)) {
+        result = snprintf(
+            trust_path, sizeof(trust_path),
+            "%s/trusted-plugins", directory);
+        if (result >= 0 && (size_t)result < sizeof(trust_path)) {
+            (void)unlink(trust_path);
+        }
+        result = snprintf(
+            registry_path, sizeof(registry_path),
+            "%s/enabled-plugins", directory);
+        if (result >= 0 && (size_t)result < sizeof(registry_path)) {
+            (void)unlink(registry_path);
+        }
+        (void)rmdir(directory);
+    }
+    (void)unlink(marker);
+    (void)rmdir(temporary);
+    if ((had_xdg &&
+         setenv("XDG_CONFIG_HOME", saved_xdg, 1) != 0) ||
+        (!had_xdg && unsetenv("XDG_CONFIG_HOME") != 0)) {
+        ok = false;
+    }
+    if ((had_marker &&
+         setenv("TUICON_TEST_PLUGIN_MARKER", saved_marker, 1) != 0) ||
+        (!had_marker && unsetenv("TUICON_TEST_PLUGIN_MARKER") != 0)) {
+        ok = false;
+    }
+    free(saved_xdg);
+    free(saved_marker);
+    return ok;
 }
