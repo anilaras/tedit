@@ -20,6 +20,29 @@ static TuiconTab *tuicon_app_active_tab(TuiconApp *app) {
     return app != NULL && app->active_tab < app->tab_count ? &app->tabs[app->active_tab] : NULL;
 }
 
+/* Keep the scroll position in the same bounded byte range used by the
+ * renderer.  Without this, a position beyond the visible history is clamped
+ * only while drawing and PageDown appears to have no effect for many presses. */
+static size_t tuicon_app_scroll_limit(const TuiconTab *tab) {
+    int columns, rows;
+    size_t visible, take;
+    if (tab == NULL) return 0U;
+    columns = tab->ui.layout.terminal.width - 3;
+    rows = tab->ui.layout.terminal.height - 3;
+    if (columns <= 0 || rows <= 0) return 0U;
+    if (tab->ui.hex_open) {
+        rows = tab->ui.layout.terminal.height - 4;
+        if (rows <= 0) return 0U;
+        visible = (size_t)rows * 16U;
+        if (visible > 256U) visible = 256U;
+    } else {
+        visible = (size_t)columns * (size_t)rows;
+        if (visible > 4096U) visible = 4096U;
+    }
+    take = tab->serial.rx.length < visible ? tab->serial.rx.length : visible;
+    return tab->serial.rx.length - take;
+}
+
 static void tuicon_app_unload_plugins(TuiconApp *app) {
     size_t index;
     if (app == NULL) return;
@@ -463,6 +486,15 @@ static void tuicon_app_log_bytes(TuiconTab *tab, const char *direction, const ui
 static void tuicon_app_receive_serial(void *context, const uint8_t *data, size_t length) {
     TuiconTab *tab = context;
     if (tab == NULL || data == NULL || length == 0U) return;
+    /* scroll_offset is measured from the live end of the RX ring.  Preserve
+     * the inspected position while new bytes arrive instead of letting the
+     * detached view drift back toward live output. */
+    if (!tab->ui.follow && tab->ui.scroll_offset > 0U) {
+        size_t limit = tuicon_app_scroll_limit(tab);
+        size_t remaining = limit > tab->ui.scroll_offset ?
+                           limit - tab->ui.scroll_offset : 0U;
+        tab->ui.scroll_offset += length < remaining ? length : remaining;
+    }
     tuicon_terminal_emulator_feed(&tab->emulator, data, length);
     tuicon_app_log_bytes(tab, "RX", data, length);
 }
@@ -1367,11 +1399,42 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         tuicon_ui_set_status(&tab->ui, "Terminal view cleared.");
         break;
     case ACTION_SCROLL_UP:
-        if (tab->serial.rx.length > tab->ui.scroll_offset) { size_t remaining = tab->serial.rx.length - tab->ui.scroll_offset; tab->ui.scroll_offset += remaining < TUICON_SCROLL_STEP_BYTES ? remaining : TUICON_SCROLL_STEP_BYTES; }
-        tab->ui.follow = false; break;
-    case ACTION_SCROLL_DOWN: tab->ui.scroll_offset = tab->ui.scroll_offset < TUICON_SCROLL_STEP_BYTES ? 0U : tab->ui.scroll_offset - TUICON_SCROLL_STEP_BYTES; if (tab->ui.scroll_offset == 0U) tab->ui.follow = true; break;
-    case ACTION_SCROLL_HOME: tab->ui.scroll_offset = tab->serial.rx.length; tab->ui.follow = false; break;
-    case ACTION_SCROLL_END: tab->ui.scroll_offset = 0U; tab->ui.follow = true; break;
+        {
+            size_t limit = tuicon_app_scroll_limit(tab);
+            size_t remaining = limit > tab->ui.scroll_offset ?
+                               limit - tab->ui.scroll_offset : 0U;
+            tab->ui.scroll_offset += remaining < TUICON_SCROLL_STEP_BYTES ?
+                                    remaining : TUICON_SCROLL_STEP_BYTES;
+            tab->ui.follow = tab->ui.scroll_offset == 0U;
+            tab->ui.selection_active = false;
+            tab->ui.selection_dragging = false;
+        }
+        break;
+    case ACTION_SCROLL_DOWN:
+        {
+            size_t limit = tuicon_app_scroll_limit(tab);
+            if (tab->ui.scroll_offset > limit) {
+                tab->ui.scroll_offset = limit;
+            }
+        }
+        tab->ui.scroll_offset = tab->ui.scroll_offset < TUICON_SCROLL_STEP_BYTES ?
+                               0U : tab->ui.scroll_offset - TUICON_SCROLL_STEP_BYTES;
+        tab->ui.follow = tab->ui.scroll_offset == 0U;
+        tab->ui.selection_active = false;
+        tab->ui.selection_dragging = false;
+        break;
+    case ACTION_SCROLL_HOME:
+        tab->ui.scroll_offset = tuicon_app_scroll_limit(tab);
+        tab->ui.follow = tab->ui.scroll_offset == 0U;
+        tab->ui.selection_active = false;
+        tab->ui.selection_dragging = false;
+        break;
+    case ACTION_SCROLL_END:
+        tab->ui.scroll_offset = 0U;
+        tab->ui.follow = true;
+        tab->ui.selection_active = false;
+        tab->ui.selection_dragging = false;
+        break;
     case ACTION_TOGGLE_FOLLOW: tab->ui.follow = !tab->ui.follow; break;
     case ACTION_TOGGLE_VIEW_MODE: tab->ui.view_mode = (TuiconViewMode)((tab->ui.view_mode + 1) % 3); break;
     case ACTION_FORCE_REDRAW: app->renderer.force_full = true; break;

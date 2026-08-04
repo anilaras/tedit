@@ -1158,16 +1158,32 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
     tuicon_ui_text(renderer, ui->layout.top_log.x + ui->layout.top_log.width + 1, ui->layout.top_log.y,
                    renderer->columns - ui->layout.top_log.x - ui->layout.top_log.width - 2,
                    "[F1 Help] [F7 Name] [F8/F9 Tabs] [Ctrl+N/T/W]", TUICON_COLOR_TEXT, TUICON_COLOR_BLUE_BG, TUICON_ATTR_NONE);
-    if (ui->hex_open) (void)snprintf(title, sizeof(title), " %s  [HEX buffered send] ", tabs[active_tab].title);
-    else (void)snprintf(title, sizeof(title), " %s  [direct input] ", tabs[active_tab].title);
+    if (ui->hex_open) {
+        (void)snprintf(title, sizeof(title), " %s  [HEX buffered send] ",
+                       tabs[active_tab].title);
+    } else if (ui->scroll_offset > 0U) {
+        (void)snprintf(title, sizeof(title), " %s  [scrollback] ",
+                       tabs[active_tab].title);
+    } else {
+        (void)snprintf(title, sizeof(title), " %s  [direct input] ",
+                       tabs[active_tab].title);
+    }
     tuicon_ui_box(renderer, ui->layout.terminal, title,
                   ui->focus == TUICON_FOCUS_TERMINAL || ui->hex_open);
     if (ui->hex_open) tuicon_ui_hexdump(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset);
     else {
-        if (emulator != NULL) tuicon_ui_terminal_view(renderer, emulator, ui->layout.terminal, ui, &cursor_x, &cursor_y);
-        else tuicon_ui_text_view(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset, ui->wrap_text, ui,
-                                 &cursor_x, &cursor_y);
-        show_cursor = ui->focus == TUICON_FOCUS_TERMINAL;
+        if (emulator != NULL && ui->scroll_offset == 0U) {
+            tuicon_ui_terminal_view(
+                renderer, emulator, ui->layout.terminal, ui,
+                &cursor_x, &cursor_y);
+        } else {
+            tuicon_ui_text_view(
+                renderer, &serial->rx, ui->layout.terminal,
+                ui->scroll_offset, ui->wrap_text, ui,
+                &cursor_x, &cursor_y);
+        }
+        show_cursor = ui->focus == TUICON_FOCUS_TERMINAL &&
+                      ui->scroll_offset == 0U;
     }
     tuicon_ui_fill(renderer, ui->layout.status, TUICON_COLOR_TEXT, TUICON_COLOR_STATUS_BG);
     (void)snprintf(top, sizeof(top), "%s  Port: %s  %u %u%c%u  Flow: %s  RX: %zu B  TX: %zu B",

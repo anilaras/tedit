@@ -345,6 +345,59 @@ bool test_ui_layout(void) {
     }
     event.control = 23;
     if (tuicon_ui_input_action(&ui, &event) != ACTION_CLOSE_TAB_REQUEST) return false;
+    {
+        uint8_t history[8192];
+        size_t visible;
+        int top_x = ui.layout.terminal.x + 2;
+        int top_y = ui.layout.terminal.y + 2;
+        memset(history, 'x', sizeof(history));
+        memcpy(history, "HISTORY\n", 8U);
+        tuicon_buffer_clear(&serial.rx);
+        if (tuicon_buffer_write(&serial.rx, history, sizeof(history)) !=
+            sizeof(history)) {
+            tuicon_terminal_emulator_destroy(&emulator);
+            tuicon_renderer_destroy(&renderer);
+            tuicon_serial_destroy(&serial);
+            return false;
+        }
+        tuicon_terminal_emulator_reset(&emulator);
+        tuicon_terminal_emulator_feed(
+            &emulator, (const uint8_t *)"LIVE", 4U);
+        ui.scroll_offset = 0U;
+        ui.selection_active = false;
+        ui.selection_dragging = false;
+        ui.selection_moved = false;
+        tuicon_ui_render(
+            &ui, &renderer, &serial, &emulator, tabs,
+            sizeof(tabs) / sizeof(tabs[0]), 1U);
+        if (renderer.current[(size_t)top_y * 120U + (size_t)top_x].glyph !=
+            (uint32_t)'L') {
+            tuicon_terminal_emulator_destroy(&emulator);
+            tuicon_renderer_destroy(&renderer);
+            tuicon_serial_destroy(&serial);
+            return false;
+        }
+        visible = (size_t)(ui.layout.terminal.width - 3) *
+                  (size_t)(ui.layout.terminal.height - 3);
+        if (visible > 4096U) visible = 4096U;
+        if (visible >= sizeof(history)) {
+            tuicon_terminal_emulator_destroy(&emulator);
+            tuicon_renderer_destroy(&renderer);
+            tuicon_serial_destroy(&serial);
+            return false;
+        }
+        ui.scroll_offset = sizeof(history) - visible;
+        tuicon_ui_render(
+            &ui, &renderer, &serial, &emulator, tabs,
+            sizeof(tabs) / sizeof(tabs[0]), 1U);
+        if (renderer.current[(size_t)top_y * 120U + (size_t)top_x].glyph !=
+                (uint32_t)'H' || renderer.cursor_visible) {
+            tuicon_terminal_emulator_destroy(&emulator);
+            tuicon_renderer_destroy(&renderer);
+            tuicon_serial_destroy(&serial);
+            return false;
+        }
+    }
     tuicon_terminal_emulator_destroy(&emulator); tuicon_renderer_destroy(&renderer); tuicon_serial_destroy(&serial);
     return true;
 }

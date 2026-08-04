@@ -37,6 +37,9 @@ visible.
 the peer, including xterm modifier sequences, CSI-u, modifyOtherKeys, cursor
 application mode, bracketed paste content, and `F10`-`F12`.
 
+When scrolling RX history, the terminal enters a `scrollback` view and keeps
+receiving data in the background. `End` returns to the live emulated terminal.
+
 The Ports, Serial Settings, HEX Send, Capture Log, Help, Rename, and Batch
 Send dialogs expose the keyboard operations as mouse buttons and include a
 clickable `Cancel` button.
