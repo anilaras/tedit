@@ -7,9 +7,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size);
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
     TuiconSyntaxDefinition definition;
+    TuiconSyntaxState state = { 0 };
+    TuiconSyntaxSpan spans[64];
     char error[160];
     (void)tuicon_syntax_definition_parse(
         data, size, &definition, error, sizeof(error));
+    tuicon_syntax_builtin_markdown(&definition);
+    (void)tuicon_syntax_tokenize(
+        &definition, data, size, &state, spans,
+        sizeof(spans) / sizeof(spans[0]));
     return 0;
 }
 

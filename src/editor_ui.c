@@ -820,6 +820,42 @@ static void tuicon_editor_ui_render_button(TuiconRenderer *renderer,
                    TUICON_ATTR_REVERSE);
 }
 
+static void tuicon_editor_ui_render_footer_hint(
+    TuiconRenderer *renderer, TuiconRect modal, int start, const char *hint) {
+    int cancel_start = modal.width - 12;
+    int width = cancel_start - start - 1;
+    size_t length;
+    if (renderer == NULL || hint == NULL || width <= 0) return;
+    length = strlen(hint);
+    if (length > (size_t)width) return;
+    tuicon_ui_text(renderer, modal.x + start, modal.y + modal.height - 2,
+                   width, hint, TUICON_EDITOR_COLOR_CYAN,
+                   TUICON_EDITOR_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+}
+
+static int tuicon_editor_ui_footer_hint_start(TuiconEditorModal modal) {
+    switch (modal) {
+    case TUICON_EDITOR_MODAL_REPLACE: return 22;
+    case TUICON_EDITOR_MODAL_CLOSE_DIRTY: return 23;
+    case TUICON_EDITOR_MODAL_FILE_CONFLICT: return 39;
+    case TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR: return 27;
+    case TUICON_EDITOR_MODAL_OPEN:
+    case TUICON_EDITOR_MODAL_SAVE_AS:
+    case TUICON_EDITOR_MODAL_FIND:
+    case TUICON_EDITOR_MODAL_GOTO:
+    case TUICON_EDITOR_MODAL_ENCODING:
+    case TUICON_EDITOR_MODAL_COMMAND_PALETTE:
+    case TUICON_EDITOR_MODAL_RENAME:
+    case TUICON_EDITOR_MODAL_SYNTAX:
+        return 12;
+    case TUICON_EDITOR_MODAL_NONE:
+    case TUICON_EDITOR_MODAL_SETTINGS:
+    case TUICON_EDITOR_MODAL_PLUGIN_TRUST:
+        return 2;
+    }
+    return 2;
+}
+
 static bool tuicon_editor_ui_hit_footer_button(TuiconRect modal, int x,
                                                int width, int mouse_x,
                                                int mouse_y) {
@@ -980,12 +1016,9 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
                 (uint8_t)(TUICON_ATTR_REVERSE | TUICON_ATTR_UNDERLINE) :
                 TUICON_ATTR_NONE);
         }
-        tuicon_ui_text(
-            renderer, modal.x + 2, modal.y + modal.height - 2,
-            modal.width - 16,
-            "Enter/click: apply  Home/End: first/last",
-            TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
-            TUICON_ATTR_NONE);
+        tuicon_editor_ui_render_footer_hint(
+            renderer, modal, 2,
+            "Enter/click: apply  Home/End: first/last");
         tuicon_editor_ui_render_button(
             renderer, tuicon_editor_ui_cancel_button(modal), "[ Cancel ]");
         *show_cursor = false;
@@ -1020,7 +1053,7 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
     case TUICON_EDITOR_MODAL_FIND: description = "Literal UTF-8 search; Enter finds the next match."; break;
     case TUICON_EDITOR_MODAL_REPLACE:
         description = "Enter literal UTF-8 find and replacement text.";
-        footer = "Tab: switch field  Enter: replace current  Ctrl+A: replace all  Esc: cancel";
+        footer = "Tab: field  Enter: replace  Ctrl+A: all";
         break;
     case TUICON_EDITOR_MODAL_GOTO:
         description = editor->kind == TUICON_EDITOR_HEX ?
@@ -1030,22 +1063,22 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
     case TUICON_EDITOR_MODAL_ENCODING: description = "Encoding is ambiguous. Enter an iconv encoding such as WINDOWS-1254."; break;
     case TUICON_EDITOR_MODAL_CLOSE_DIRTY:
         description = "This document has unsaved changes.";
-        footer = "S/Enter: Save  D: Discard  Esc: Cancel";
+        footer = "S/Enter: save  D: discard";
         break;
     case TUICON_EDITOR_MODAL_FILE_CONFLICT:
         description = "The file changed outside TUICON. Choose how to resolve the conflict.";
-        footer = "O/Enter: Overwrite  R: Reload  A: Save As  Esc: Cancel";
+        footer = "O: overwrite  R: reload";
         break;
     case TUICON_EDITOR_MODAL_ENCODING_SAVE_ERROR:
         description = "New characters cannot be represented in the original encoding.";
-        footer = "U/Enter: Convert to UTF-8  A: UTF-8 Save As  Esc: Cancel";
+        footer = "U: UTF-8  A: Save As";
         break;
     case TUICON_EDITOR_MODAL_COMMAND_PALETTE:
         description = "Commands: open, save, save-as, settings, lines, lint, find, goto, syntax:<id|auto|none>.";
         break;
     case TUICON_EDITOR_MODAL_RENAME: description = "Enter a visible name for this tab."; break;
     case TUICON_EDITOR_MODAL_SYNTAX:
-        description = "Enter auto, none, c, cpp, python, or a loaded extension ID.";
+        description = "Enter auto, none, c, cpp, python, markdown, or a loaded extension ID.";
         break;
     case TUICON_EDITOR_MODAL_SETTINGS:
     case TUICON_EDITOR_MODAL_PLUGIN_TRUST:
@@ -1108,9 +1141,9 @@ static void tuicon_editor_ui_render_modal(TuiconEditor *editor, TuiconRenderer *
     } else {
         *show_cursor = false;
     }
-    tuicon_ui_text(renderer, modal.x + 2, modal.y + modal.height - 2,
-                   modal.width - 16, footer, TUICON_EDITOR_COLOR_CYAN,
-                   TUICON_EDITOR_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+    tuicon_editor_ui_render_footer_hint(
+        renderer, modal,
+        tuicon_editor_ui_footer_hint_start(editor->modal), footer);
     switch (editor->modal) {
     case TUICON_EDITOR_MODAL_REPLACE:
         tuicon_editor_ui_render_button(
@@ -1395,11 +1428,8 @@ void tuicon_editor_ui_render(TuiconUi *ui, TuiconEditor *editor, TuiconRenderer 
                 TUICON_EDITOR_COLOR_TEXT,
                 TUICON_EDITOR_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         }
-        tuicon_ui_text(
-            renderer, modal.x + 2, modal.y + modal.height - 2,
-            modal.width - 16, "Esc, Enter, or F1 closes help.",
-            TUICON_EDITOR_COLOR_CYAN, TUICON_EDITOR_COLOR_PANEL_BG,
-            TUICON_ATTR_NONE);
+        tuicon_editor_ui_render_footer_hint(
+            renderer, modal, 2, "Esc, Enter, or F1 closes help.");
         tuicon_editor_ui_render_button(
             renderer, tuicon_editor_ui_cancel_button(modal), "[ Cancel ]");
         show_cursor = false;

@@ -31,7 +31,7 @@ and its own cell renderer; `ncurses` and a shell are not required.
   preservation, `fsync()`, rename, and directory `fsync()`
 - UTF-8, UTF-8 BOM, UTF-16 LE/BE, original line-ending preservation, and
   optional `iconv` legacy encodings
-- Built-in C, C++, and Python syntax highlighting and lint checks
+- Built-in C, C++, Python, and Markdown syntax highlighting; C/C++/Python lint checks
 - Optional bundled HTML syntax plugin with incremental tag, attribute,
   entity, comment, CDATA, and raw-text highlighting
 - Bounded declarative syntax definitions and explicitly approved native syntax

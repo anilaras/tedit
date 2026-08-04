@@ -32,6 +32,12 @@ bool test_lint(void) {
         "    text = \"([)]\"\n"
         "  return text\n"
         "name = \"unterminated\n";
+    static const uint8_t markdown[] =
+        "# Literal 'quotes' and [links](target)\n"
+        "An intentional hard break follows.  \n"
+        "```c\n"
+        "int main(void) { return 0; }\n"
+        "```\n";
     static const uint8_t helper[] =
         "#!/bin/sh\n"
         "printf '%s:2:3: error: fake failure\\n' \"$5\"\n"
@@ -112,6 +118,12 @@ bool test_lint(void) {
         if (!found_dedent || !found_string) {
             tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
         }
+    }
+    if (!tuicon_document_set(&document, markdown, sizeof(markdown) - 1U) ||
+        !tuicon_lint_start(&job, &document, TUICON_SYNTAX_MARKDOWN,
+                           error, sizeof(error)) ||
+        job.state != TUICON_LINT_COMPLETE || job.diagnostic_count != 0U) {
+        tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
     }
     tuicon_lint_invalidate(&job);
     if (job.state != TUICON_LINT_IDLE || job.diagnostic_count != 0U) {

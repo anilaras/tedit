@@ -344,6 +344,9 @@ static bool tuicon_app_set_syntax(TuiconApp *app, TuiconTab *tab,
     } else if (strcmp(name, "python") == 0 || strcmp(name, "py") == 0) {
         tuicon_syntax_builtin_python(&tab->editor.syntax);
         tab->editor.syntax_enabled = true;
+    } else if (strcmp(name, "markdown") == 0 || strcmp(name, "md") == 0) {
+        tuicon_syntax_builtin_markdown(&tab->editor.syntax);
+        tab->editor.syntax_enabled = true;
     } else {
         for (index = 0U; index < app->syntax_plugin_count; index++) {
             if (strcmp(name, app->syntax_plugins[index].id) == 0) {

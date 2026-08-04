@@ -2,9 +2,13 @@
 
 ## Built-in syntax
 
-C, C++, and Python lexers are built in. Selection is automatic from extension
-or Python shebang and can be overridden with `syntax:c`, `syntax:cpp`,
-`syntax:python`, `syntax:auto`, or `syntax:none` in the command palette.
+C, C++, Python, and Markdown lexers are built in. Selection is automatic from
+extension or Python shebang and can be overridden with `syntax:c`,
+`syntax:cpp`, `syntax:python`, `syntax:markdown` (or `syntax:md`),
+`syntax:auto`, or `syntax:none` in the command palette. Markdown detection
+covers `.md` and `.markdown`; its incremental lexer highlights headings,
+lists, task markers, block quotes, thematic breaks, emphasis, links, entities,
+inline code, HTML comments, and fenced code blocks.
 The same choices are available from Editor Settings (`F10`) without entering a
 command.
 
@@ -117,7 +121,10 @@ subsequent starts.
 
 `F6` runs bounded built-in checks for trailing whitespace, mixed indentation,
 Python indentation/dedent, mismatched delimiters, and unterminated strings or
-comments. Delimiters inside recognized strings/comments are ignored.
+comments. Delimiters inside recognized strings/comments are ignored. Markdown
+skips these code-oriented checks because its punctuation and trailing spaces
+can be meaningful; TUICON does not currently invoke an external Markdown
+linter.
 
 If available, TUICON then executes Clang/cc/GCC for C/C++ or Ruff/Pyflakes for
 Python against a mode-0600 snapshot. It never executes the source or invokes a

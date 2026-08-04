@@ -122,6 +122,7 @@ static const char *tuicon_lint_choose_tool(TuiconSyntaxFlavor flavor) {
     case TUICON_SYNTAX_CPP: tools = cpp_tools; count = sizeof(cpp_tools) / sizeof(cpp_tools[0]); break;
     case TUICON_SYNTAX_PYTHON:
         tools = python_tools; count = sizeof(python_tools) / sizeof(python_tools[0]); break;
+    case TUICON_SYNTAX_MARKDOWN:
     case TUICON_SYNTAX_GENERIC: break;
     }
     for (index = 0U; index < count; index++) {
@@ -167,6 +168,8 @@ static void tuicon_lint_builtin(TuiconLintJob *job, const TuiconDocument *docume
     size_t construct_line = 1U, construct_column = 1U;
     TuiconLintScanMode mode = TUICON_LINT_SCAN_NORMAL;
     bool previous_python_colon = false, delimiter_overflow_reported = false;
+    /* Markdown punctuation and intentional trailing spaces carry semantics. */
+    if (flavor == TUICON_SYNTAX_MARKDOWN) return;
     for (line = 0U; line < line_count; line++) {
         size_t start = tuicon_document_line_start(document, line);
         size_t end = tuicon_document_line_end(document, line), offset = start;

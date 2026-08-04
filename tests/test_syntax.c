@@ -17,6 +17,75 @@ static bool has_style(const TuiconSyntaxSpan *spans, size_t count, TuiconSyntaxS
     return false;
 }
 
+static bool test_markdown_syntax(void) {
+    TuiconSyntaxDefinition definition;
+    TuiconSyntaxState state = { 0 };
+    TuiconSyntaxSpan spans[64];
+    static const uint8_t heading[] = "## Device **notes**";
+    static const uint8_t inline_text[] =
+        "- [x] Read [docs](https://example.test), `code` &amp; *carefully* **safely**";
+    static const uint8_t comment_start[] = "text <!-- hidden";
+    static const uint8_t comment_end[] = "still hidden --> text";
+    static const uint8_t fence_open[] = "```c";
+    static const uint8_t fence_body[] = "int main(void) { return 0; }";
+    static const uint8_t fence_short[] = "``";
+    static const uint8_t fence_close[] = "```";
+    size_t count;
+    if (!tuicon_syntax_detect("/tmp/README.md", NULL, 0U, &definition) ||
+        definition.flavor != TUICON_SYNTAX_MARKDOWN ||
+        strcmp(definition.id, "markdown") != 0 ||
+        !tuicon_syntax_definition_matches(
+            &definition, "/tmp/notes.markdown", NULL, 0U) ||
+        tuicon_syntax_definition_matches(
+            &definition, "/tmp/notes.md.c", NULL, 0U)) {
+        return false;
+    }
+    count = tuicon_syntax_tokenize(
+        &definition, heading, sizeof(heading) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!has_style(spans, count, TUICON_SYNTAX_PREPROCESSOR) ||
+        !has_style(spans, count, TUICON_SYNTAX_KEYWORD) ||
+        !has_style(spans, count, TUICON_SYNTAX_TYPE)) return false;
+    count = tuicon_syntax_tokenize(
+        &definition, inline_text, sizeof(inline_text) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!has_style(spans, count, TUICON_SYNTAX_OPERATOR) ||
+        !has_style(spans, count, TUICON_SYNTAX_BUILTIN) ||
+        !has_style(spans, count, TUICON_SYNTAX_STRING) ||
+        !has_style(spans, count, TUICON_SYNTAX_KEYWORD) ||
+        !has_style(spans, count, TUICON_SYNTAX_TYPE)) return false;
+    count = tuicon_syntax_tokenize(
+        &definition, comment_start, sizeof(comment_start) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!has_style(spans, count, TUICON_SYNTAX_COMMENT) ||
+        !state.in_block_comment) return false;
+    count = tuicon_syntax_tokenize(
+        &definition, comment_end, sizeof(comment_end) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!has_style(spans, count, TUICON_SYNTAX_COMMENT) ||
+        state.in_block_comment) return false;
+    count = tuicon_syntax_tokenize(
+        &definition, fence_open, sizeof(fence_open) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!has_style(spans, count, TUICON_SYNTAX_PREPROCESSOR) ||
+        !state.in_markdown_fence || state.markdown_fence_char != (uint8_t)'`' ||
+        state.markdown_fence_length != 3U) return false;
+    count = tuicon_syntax_tokenize(
+        &definition, fence_body, sizeof(fence_body) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!has_style(spans, count, TUICON_SYNTAX_STRING) ||
+        !state.in_markdown_fence) return false;
+    (void)tuicon_syntax_tokenize(
+        &definition, fence_short, sizeof(fence_short) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    if (!state.in_markdown_fence) return false;
+    count = tuicon_syntax_tokenize(
+        &definition, fence_close, sizeof(fence_close) - 1U, &state,
+        spans, sizeof(spans) / sizeof(spans[0]));
+    return has_style(spans, count, TUICON_SYNTAX_PREPROCESSOR) &&
+           !state.in_markdown_fence;
+}
+
 static bool fake_plugin_tokenize(const uint8_t *line, size_t length, uint64_t *state,
                                  TuiconSyntaxSpan *spans, size_t span_capacity,
                                  size_t *span_count) {
@@ -106,6 +175,7 @@ bool test_syntax(void) {
                                    &state, spans, sizeof(spans) / sizeof(spans[0]));
     if (!has_style(spans, count, TUICON_SYNTAX_KEYWORD) ||
         !has_style(spans, count, TUICON_SYNTAX_COMMENT)) return false;
+    if (!test_markdown_syntax()) return false;
     fd = mkstemp(path);
     if (fd < 0 || write(fd, config, sizeof(config) - 1U) != (ssize_t)(sizeof(config) - 1U) ||
         close(fd) != 0) {

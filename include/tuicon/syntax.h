@@ -31,7 +31,8 @@ typedef enum TuiconSyntaxFlavor {
     TUICON_SYNTAX_GENERIC,
     TUICON_SYNTAX_C,
     TUICON_SYNTAX_CPP,
-    TUICON_SYNTAX_PYTHON
+    TUICON_SYNTAX_PYTHON,
+    TUICON_SYNTAX_MARKDOWN
 } TuiconSyntaxFlavor;
 
 typedef struct TuiconSyntaxSpan {
@@ -43,7 +44,10 @@ typedef struct TuiconSyntaxSpan {
 typedef struct TuiconSyntaxState {
     bool in_block_comment;
     bool in_triple_string;
+    bool in_markdown_fence;
     uint8_t triple_quote;
+    uint8_t markdown_fence_char;
+    uint32_t markdown_fence_length;
     uint64_t plugin_state;
 } TuiconSyntaxState;
 
@@ -69,6 +73,7 @@ typedef struct TuiconSyntaxDefinition {
 void tuicon_syntax_builtin_c(TuiconSyntaxDefinition *definition);
 void tuicon_syntax_builtin_cpp(TuiconSyntaxDefinition *definition);
 void tuicon_syntax_builtin_python(TuiconSyntaxDefinition *definition);
+void tuicon_syntax_builtin_markdown(TuiconSyntaxDefinition *definition);
 bool tuicon_syntax_detect(const char *path, const uint8_t *first_line, size_t first_line_length,
                           TuiconSyntaxDefinition *definition);
 bool tuicon_syntax_definition_matches(const TuiconSyntaxDefinition *definition,

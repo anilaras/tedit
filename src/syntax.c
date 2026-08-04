@@ -104,6 +104,23 @@ void tuicon_syntax_builtin_python(TuiconSyntaxDefinition *definition) {
     definition->flavor = TUICON_SYNTAX_PYTHON; definition->valid = true;
 }
 
+void tuicon_syntax_builtin_markdown(TuiconSyntaxDefinition *definition) {
+    if (definition == NULL) return;
+    tuicon_syntax_default(definition);
+    tuicon_syntax_copy(definition->id, sizeof(definition->id), "markdown");
+    tuicon_syntax_copy(definition->name, sizeof(definition->name), "Markdown");
+    tuicon_syntax_copy(definition->extensions, sizeof(definition->extensions),
+                       "md,markdown");
+    tuicon_syntax_copy(definition->block_comment_start,
+                       sizeof(definition->block_comment_start), "<!--");
+    tuicon_syntax_copy(definition->block_comment_end,
+                       sizeof(definition->block_comment_end), "-->");
+    definition->single_quote_strings = false;
+    definition->double_quote_strings = false;
+    definition->flavor = TUICON_SYNTAX_MARKDOWN;
+    definition->valid = true;
+}
+
 static bool tuicon_syntax_extension_is(const char *path, const char *extension) {
     const char *dot = strrchr(path, '.');
     return dot != NULL && strcmp(dot + 1, extension) == 0;
@@ -173,6 +190,10 @@ bool tuicon_syntax_detect(const char *path, const uint8_t *first_line, size_t fi
     if (path != NULL && (tuicon_syntax_extension_is(path, "py") ||
         tuicon_syntax_extension_is(path, "pyw") || tuicon_syntax_extension_is(path, "pyi"))) {
         tuicon_syntax_builtin_python(definition); return true;
+    }
+    if (path != NULL && (tuicon_syntax_extension_is(path, "md") ||
+        tuicon_syntax_extension_is(path, "markdown"))) {
+        tuicon_syntax_builtin_markdown(definition); return true;
     }
     if (first_line != NULL && first_line_length >= 2U &&
         first_line[0] == (uint8_t)'#' && first_line[1] == (uint8_t)'!' &&
@@ -407,6 +428,462 @@ static bool tuicon_syntax_starts(const uint8_t *line, size_t length, size_t offs
            memcmp(line + offset, delimiter, delimiter_length) == 0;
 }
 
+static bool tuicon_syntax_markdown_space(uint8_t byte) {
+    return byte == (uint8_t)' ' || byte == (uint8_t)'\t';
+}
+
+static size_t tuicon_syntax_markdown_indent(const uint8_t *line, size_t length) {
+    size_t offset = 0U;
+    while (offset < length && offset < 3U && line[offset] == (uint8_t)' ') offset++;
+    return offset;
+}
+
+static size_t tuicon_syntax_markdown_run(const uint8_t *line, size_t length,
+                                         size_t offset, uint8_t byte) {
+    size_t start = offset;
+    while (offset < length && line[offset] == byte) offset++;
+    return offset - start;
+}
+
+static bool tuicon_syntax_markdown_only_space(const uint8_t *line, size_t length,
+                                              size_t offset) {
+    while (offset < length) {
+        if (!tuicon_syntax_markdown_space(line[offset])) return false;
+        offset++;
+    }
+    return true;
+}
+
+static bool tuicon_syntax_markdown_fence(const uint8_t *line, size_t length,
+                                         size_t *start, uint8_t *character,
+                                         size_t *run_length) {
+    size_t offset = tuicon_syntax_markdown_indent(line, length), run;
+    uint8_t byte;
+    if (offset >= length) return false;
+    byte = line[offset];
+    if (byte != (uint8_t)'`' && byte != (uint8_t)'~') return false;
+    run = tuicon_syntax_markdown_run(line, length, offset, byte);
+    if (run < 3U) return false;
+    *start = offset;
+    *character = byte;
+    *run_length = run;
+    return true;
+}
+
+static bool tuicon_syntax_markdown_thematic(const uint8_t *line, size_t length,
+                                            size_t offset) {
+    uint8_t marker;
+    size_t count = 0U;
+    if (offset >= length) return false;
+    marker = line[offset];
+    if (marker != (uint8_t)'*' && marker != (uint8_t)'-' &&
+        marker != (uint8_t)'_') return false;
+    while (offset < length) {
+        if (line[offset] == marker) {
+            count++;
+        } else if (!tuicon_syntax_markdown_space(line[offset])) {
+            return false;
+        }
+        offset++;
+    }
+    return count >= 3U;
+}
+
+static size_t tuicon_syntax_markdown_closing_bracket(const uint8_t *line,
+                                                     size_t length,
+                                                     size_t opening,
+                                                     size_t *scan_budget) {
+    size_t offset = opening + 1U, depth = 1U;
+    while (offset < length && *scan_budget > 0U) {
+        if (line[offset] == (uint8_t)'\\' && offset + 1U < length) {
+            *scan_budget = *scan_budget > 1U ? *scan_budget - 2U : 0U;
+            offset += 2U;
+            continue;
+        }
+        (*scan_budget)--;
+        if (line[offset] == (uint8_t)'[') {
+            depth++;
+        } else if (line[offset] == (uint8_t)']') {
+            depth--;
+            if (depth == 0U) return offset;
+        }
+        offset++;
+    }
+    return SIZE_MAX;
+}
+
+static size_t tuicon_syntax_markdown_link_end(const uint8_t *line, size_t length,
+                                              size_t opening,
+                                              size_t *scan_budget) {
+    size_t offset = opening + 1U, depth = 1U;
+    while (offset < length && *scan_budget > 0U) {
+        if (line[offset] == (uint8_t)'\\' && offset + 1U < length) {
+            *scan_budget = *scan_budget > 1U ? *scan_budget - 2U : 0U;
+            offset += 2U;
+            continue;
+        }
+        (*scan_budget)--;
+        if (line[offset] == (uint8_t)'(') {
+            depth++;
+        } else if (line[offset] == (uint8_t)')') {
+            depth--;
+            if (depth == 0U) return offset + 1U;
+        }
+        offset++;
+    }
+    return SIZE_MAX;
+}
+
+static bool tuicon_syntax_markdown_entity(const uint8_t *line, size_t length,
+                                          size_t offset, size_t *end) {
+    size_t cursor = offset + 1U;
+    if (cursor >= length) return false;
+    if (line[cursor] == (uint8_t)'#') cursor++;
+    if (cursor < length && (line[cursor] == (uint8_t)'x' ||
+                            line[cursor] == (uint8_t)'X')) cursor++;
+    if (cursor >= length || isalnum((int)line[cursor]) == 0) return false;
+    while (cursor < length && cursor - offset <= 32U &&
+           isalnum((int)line[cursor]) != 0) cursor++;
+    if (cursor < length && line[cursor] == (uint8_t)';') {
+        *end = cursor + 1U;
+        return true;
+    }
+    return false;
+}
+
+static size_t tuicon_syntax_markdown_emphasis_end(const uint8_t *line,
+                                                  size_t length,
+                                                  size_t opening,
+                                                  uint8_t delimiter,
+                                                  size_t delimiter_length,
+                                                  size_t *scan_budget) {
+    size_t offset = opening + delimiter_length;
+    while (offset < length && *scan_budget > 0U) {
+        size_t run;
+        if (line[offset] == (uint8_t)'\\' && offset + 1U < length) {
+            *scan_budget = *scan_budget > 1U ? *scan_budget - 2U : 0U;
+            offset += 2U;
+            continue;
+        }
+        if (line[offset] != delimiter) {
+            (*scan_budget)--;
+            offset++;
+            continue;
+        }
+        run = tuicon_syntax_markdown_run(line, length, offset, delimiter);
+        *scan_budget = run < *scan_budget ? *scan_budget - run : 0U;
+        if (run >= delimiter_length && offset > opening + delimiter_length &&
+            !tuicon_syntax_markdown_space(line[offset - 1U])) {
+            return offset + delimiter_length;
+        }
+        offset += run;
+    }
+    return SIZE_MAX;
+}
+
+static void tuicon_syntax_markdown_inline(
+    const uint8_t *line, size_t length, size_t offset,
+    TuiconSyntaxState *state, TuiconSyntaxSpan *spans, size_t span_capacity,
+    size_t *count, TuiconSyntaxStyle plain_style) {
+    size_t scan_budget = length > SIZE_MAX / 4U ? SIZE_MAX : length * 4U;
+    while (offset < length) {
+        size_t start = offset, end;
+        uint8_t byte = line[offset];
+        if (state->in_block_comment) {
+            while (offset < length &&
+                   !tuicon_syntax_starts(line, length, offset, "-->")) offset++;
+            if (offset < length) {
+                offset += 3U;
+                state->in_block_comment = false;
+            }
+            tuicon_syntax_span(spans, span_capacity, count, start, offset - start,
+                               TUICON_SYNTAX_COMMENT);
+            continue;
+        }
+        if (tuicon_syntax_starts(line, length, offset, "<!--")) {
+            offset += 4U;
+            while (offset < length &&
+                   !tuicon_syntax_starts(line, length, offset, "-->")) offset++;
+            if (offset < length) {
+                offset += 3U;
+            } else {
+                state->in_block_comment = true;
+            }
+            tuicon_syntax_span(spans, span_capacity, count, start, offset - start,
+                               TUICON_SYNTAX_COMMENT);
+            continue;
+        }
+        if (byte == (uint8_t)'\\' && offset + 1U < length) {
+            offset += 2U;
+            if (plain_style != TUICON_SYNTAX_NORMAL) {
+                tuicon_syntax_span(spans, span_capacity, count, start, 2U,
+                                   plain_style);
+            }
+            continue;
+        }
+        if (byte == (uint8_t)'`') {
+            size_t delimiter_length = tuicon_syntax_markdown_run(
+                line, length, offset, byte);
+            size_t cursor = offset + delimiter_length;
+            end = SIZE_MAX;
+            while (cursor < length && scan_budget > 0U) {
+                size_t run;
+                if (line[cursor] != byte) {
+                    scan_budget--;
+                    cursor++;
+                    continue;
+                }
+                run = tuicon_syntax_markdown_run(line, length, cursor, byte);
+                scan_budget = run < scan_budget ? scan_budget - run : 0U;
+                if (run == delimiter_length) {
+                    end = cursor + run;
+                    break;
+                }
+                cursor += run;
+            }
+            if (end != SIZE_MAX) {
+                tuicon_syntax_span(spans, span_capacity, count, offset,
+                                   end - offset, TUICON_SYNTAX_STRING);
+                offset = end;
+            } else {
+                offset += delimiter_length;
+                if (plain_style != TUICON_SYNTAX_NORMAL) {
+                    tuicon_syntax_span(spans, span_capacity, count, start,
+                                       delimiter_length, plain_style);
+                }
+            }
+            continue;
+        }
+        if (byte == (uint8_t)'[' && offset + 2U < length &&
+            (line[offset + 1U] == (uint8_t)' ' ||
+             line[offset + 1U] == (uint8_t)'x' ||
+             line[offset + 1U] == (uint8_t)'X') &&
+            line[offset + 2U] == (uint8_t)']') {
+            tuicon_syntax_span(spans, span_capacity, count, offset, 3U,
+                               TUICON_SYNTAX_BUILTIN);
+            offset += 3U;
+            continue;
+        }
+        if (byte == (uint8_t)'[' ||
+            (byte == (uint8_t)'!' && offset + 1U < length &&
+             line[offset + 1U] == (uint8_t)'[')) {
+            size_t opening = byte == (uint8_t)'!' ? offset + 1U : offset;
+            size_t closing = tuicon_syntax_markdown_closing_bracket(
+                line, length, opening, &scan_budget);
+            if (closing != SIZE_MAX && closing + 1U < length &&
+                line[closing + 1U] == (uint8_t)'(') {
+                end = tuicon_syntax_markdown_link_end(
+                    line, length, closing + 1U, &scan_budget);
+                if (end != SIZE_MAX) {
+                    tuicon_syntax_span(spans, span_capacity, count, offset,
+                                       closing + 1U - offset,
+                                       TUICON_SYNTAX_BUILTIN);
+                    tuicon_syntax_span(spans, span_capacity, count,
+                                       closing + 1U, end - closing - 1U,
+                                       TUICON_SYNTAX_STRING);
+                    offset = end;
+                    continue;
+                }
+            } else if (closing != SIZE_MAX && closing + 1U < length &&
+                       line[closing + 1U] == (uint8_t)'[') {
+                end = tuicon_syntax_markdown_closing_bracket(
+                    line, length, closing + 1U, &scan_budget);
+                if (end != SIZE_MAX) {
+                    tuicon_syntax_span(spans, span_capacity, count, offset,
+                                       closing + 1U - offset,
+                                       TUICON_SYNTAX_BUILTIN);
+                    tuicon_syntax_span(spans, span_capacity, count,
+                                       closing + 1U, end - closing,
+                                       TUICON_SYNTAX_STRING);
+                    offset = end + 1U;
+                    continue;
+                }
+            }
+        }
+        if (byte == (uint8_t)'*' || byte == (uint8_t)'_' ||
+            byte == (uint8_t)'~') {
+            size_t delimiter_length = tuicon_syntax_markdown_run(
+                line, length, offset, byte);
+            bool inside_word = byte == (uint8_t)'_' && offset > 0U &&
+                               offset + delimiter_length < length &&
+                               isalnum((int)line[offset - 1U]) != 0 &&
+                               isalnum((int)line[offset + delimiter_length]) != 0;
+            if (byte == (uint8_t)'~' && delimiter_length < 2U) {
+                delimiter_length = 0U;
+            }
+            if (delimiter_length > 0U && !inside_word &&
+                offset + delimiter_length < length &&
+                !tuicon_syntax_markdown_space(
+                    line[offset + delimiter_length])) {
+                end = tuicon_syntax_markdown_emphasis_end(
+                    line, length, offset, byte, delimiter_length,
+                    &scan_budget);
+                if (end != SIZE_MAX) {
+                    TuiconSyntaxStyle style = byte == (uint8_t)'~' ?
+                        TUICON_SYNTAX_COMMENT : delimiter_length > 1U ?
+                        TUICON_SYNTAX_KEYWORD : TUICON_SYNTAX_TYPE;
+                    tuicon_syntax_span(spans, span_capacity, count, offset,
+                                       end - offset, style);
+                    offset = end;
+                    continue;
+                }
+            }
+        }
+        if (byte == (uint8_t)'&' &&
+            tuicon_syntax_markdown_entity(line, length, offset, &end)) {
+            tuicon_syntax_span(spans, span_capacity, count, offset,
+                               end - offset, TUICON_SYNTAX_BUILTIN);
+            offset = end;
+            continue;
+        }
+        if (byte == (uint8_t)'<') {
+            end = offset + 1U;
+            while (end < length && line[end] != (uint8_t)'>' &&
+                   line[end] != (uint8_t)'\r' && line[end] != (uint8_t)'\n') end++;
+            if (end < length && line[end] == (uint8_t)'>') {
+                end++;
+                tuicon_syntax_span(spans, span_capacity, count, offset,
+                                   end - offset, TUICON_SYNTAX_BUILTIN);
+                offset = end;
+                continue;
+            }
+        }
+        offset++;
+        if (plain_style != TUICON_SYNTAX_NORMAL) {
+            tuicon_syntax_span(spans, span_capacity, count, start, 1U,
+                               plain_style);
+        }
+    }
+}
+
+static size_t tuicon_syntax_markdown_tokenize(
+    const uint8_t *line, size_t length, TuiconSyntaxState *state,
+    TuiconSyntaxSpan *spans, size_t span_capacity) {
+    size_t count = 0U, offset, fence_start, fence_length;
+    size_t scan_budget = length > SIZE_MAX / 4U ? SIZE_MAX : length * 4U;
+    uint8_t fence_character;
+    if (state->in_block_comment) {
+        tuicon_syntax_markdown_inline(
+            line, length, 0U, state, spans, span_capacity, &count,
+            TUICON_SYNTAX_NORMAL);
+        return count;
+    }
+    if (tuicon_syntax_markdown_fence(
+            line, length, &fence_start, &fence_character, &fence_length)) {
+        if (state->in_markdown_fence) {
+            if (fence_character == state->markdown_fence_char &&
+                fence_length >= (size_t)state->markdown_fence_length &&
+                tuicon_syntax_markdown_only_space(
+                    line, length, fence_start + fence_length)) {
+                state->in_markdown_fence = false;
+                state->markdown_fence_char = 0U;
+                state->markdown_fence_length = 0U;
+                tuicon_syntax_span(spans, span_capacity, &count, fence_start,
+                                   length - fence_start,
+                                   TUICON_SYNTAX_PREPROCESSOR);
+            } else {
+                tuicon_syntax_span(spans, span_capacity, &count, 0U, length,
+                                   TUICON_SYNTAX_STRING);
+            }
+            return count;
+        }
+        state->in_markdown_fence = true;
+        state->markdown_fence_char = fence_character;
+        state->markdown_fence_length = fence_length > UINT32_MAX ?
+                                       UINT32_MAX : (uint32_t)fence_length;
+        tuicon_syntax_span(spans, span_capacity, &count, fence_start,
+                           length - fence_start, TUICON_SYNTAX_PREPROCESSOR);
+        return count;
+    }
+    if (state->in_markdown_fence) {
+        tuicon_syntax_span(spans, span_capacity, &count, 0U, length,
+                           TUICON_SYNTAX_STRING);
+        return count;
+    }
+    offset = tuicon_syntax_markdown_indent(line, length);
+    while (offset < length && line[offset] == (uint8_t)'>') {
+        tuicon_syntax_span(spans, span_capacity, &count, offset, 1U,
+                           TUICON_SYNTAX_OPERATOR);
+        offset++;
+        if (offset < length && tuicon_syntax_markdown_space(line[offset])) offset++;
+    }
+    if (offset < length && line[offset] == (uint8_t)'#') {
+        size_t marker_length = tuicon_syntax_markdown_run(
+            line, length, offset, (uint8_t)'#');
+        if (marker_length <= 6U &&
+            (offset + marker_length == length ||
+             tuicon_syntax_markdown_space(line[offset + marker_length]))) {
+            tuicon_syntax_span(spans, span_capacity, &count, offset,
+                               marker_length, TUICON_SYNTAX_PREPROCESSOR);
+            tuicon_syntax_markdown_inline(
+                line, length, offset + marker_length, state, spans,
+                span_capacity, &count, TUICON_SYNTAX_TYPE);
+            return count;
+        }
+    }
+    if (tuicon_syntax_markdown_thematic(line, length, offset)) {
+        tuicon_syntax_span(spans, span_capacity, &count, offset,
+                           length - offset, TUICON_SYNTAX_KEYWORD);
+        return count;
+    }
+    if (offset < length && (line[offset] == (uint8_t)'=' ||
+                            line[offset] == (uint8_t)'-')) {
+        size_t marker_length = tuicon_syntax_markdown_run(
+            line, length, offset, line[offset]);
+        if (tuicon_syntax_markdown_only_space(
+                line, length, offset + marker_length)) {
+            tuicon_syntax_span(spans, span_capacity, &count, offset,
+                               marker_length, TUICON_SYNTAX_KEYWORD);
+            return count;
+        }
+    }
+    if (offset < length && line[offset] == (uint8_t)'[') {
+        size_t closing = tuicon_syntax_markdown_closing_bracket(
+            line, length, offset, &scan_budget);
+        if (closing != SIZE_MAX && closing + 1U < length &&
+            line[closing + 1U] == (uint8_t)':') {
+            size_t destination = closing + 2U;
+            while (destination < length &&
+                   tuicon_syntax_markdown_space(line[destination])) destination++;
+            tuicon_syntax_span(spans, span_capacity, &count, offset,
+                               closing + 1U - offset,
+                               TUICON_SYNTAX_BUILTIN);
+            tuicon_syntax_span(spans, span_capacity, &count, closing + 1U,
+                               1U, TUICON_SYNTAX_OPERATOR);
+            tuicon_syntax_span(spans, span_capacity, &count, destination,
+                               length - destination, TUICON_SYNTAX_STRING);
+            return count;
+        }
+    }
+    if (offset < length && (line[offset] == (uint8_t)'-' ||
+                            line[offset] == (uint8_t)'+' ||
+                            line[offset] == (uint8_t)'*') &&
+        offset + 1U < length &&
+        tuicon_syntax_markdown_space(line[offset + 1U])) {
+        tuicon_syntax_span(spans, span_capacity, &count, offset, 1U,
+                           TUICON_SYNTAX_OPERATOR);
+        offset++;
+    } else if (offset < length && isdigit((int)line[offset]) != 0) {
+        size_t marker_end = offset;
+        while (marker_end < length && marker_end - offset < 9U &&
+               isdigit((int)line[marker_end]) != 0) marker_end++;
+        if (marker_end < length &&
+            (line[marker_end] == (uint8_t)'.' ||
+             line[marker_end] == (uint8_t)')') &&
+            marker_end + 1U < length &&
+            tuicon_syntax_markdown_space(line[marker_end + 1U])) {
+            marker_end++;
+            tuicon_syntax_span(spans, span_capacity, &count, offset,
+                               marker_end - offset, TUICON_SYNTAX_NUMBER);
+            offset = marker_end;
+        }
+    }
+    tuicon_syntax_markdown_inline(
+        line, length, offset, state, spans, span_capacity, &count,
+        TUICON_SYNTAX_NORMAL);
+    return count;
+}
+
 size_t tuicon_syntax_tokenize(const TuiconSyntaxDefinition *definition,
                               const uint8_t *line, size_t length,
                               TuiconSyntaxState *state,
@@ -415,6 +892,10 @@ size_t tuicon_syntax_tokenize(const TuiconSyntaxDefinition *definition,
     TuiconSyntaxState local = { 0 };
     if (definition == NULL || !definition->valid || line == NULL || spans == NULL) return 0U;
     if (state == NULL) state = &local;
+    if (definition->flavor == TUICON_SYNTAX_MARKDOWN) {
+        return tuicon_syntax_markdown_tokenize(
+            line, length, state, spans, span_capacity);
+    }
     while (offset < length) {
         size_t start = offset;
         uint8_t byte = line[offset];

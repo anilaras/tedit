@@ -48,6 +48,18 @@ static bool test_editor_ui_contains(const TuiconRenderer *renderer,
     return false;
 }
 
+static bool test_editor_ui_text_at(const TuiconRenderer *renderer,
+                                   int x, int y, const char *text) {
+    size_t index, length = strlen(text);
+    for (index = 0U; index < length; index++) {
+        const TuiconCell *cell = test_editor_ui_cell(
+            renderer, x + (int)index, y);
+        if (cell == NULL ||
+            cell->glyph != (uint32_t)(uint8_t)text[index]) return false;
+    }
+    return true;
+}
+
 bool test_editor_ui(void) {
     static const uint8_t source[] =
         "int value = 1;\n"
@@ -377,7 +389,37 @@ bool test_editor_ui(void) {
     tuicon_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
     TUICON_TEST_EDITOR_UI_CHECK(
         renderer.cursor_visible &&
-        renderer.cursor_x == renderer.columns / 6 + 2 + 2 + 3);
+        renderer.cursor_x == renderer.columns / 6 + 2 + 2 + 3 &&
+        test_editor_ui_text_at(
+            &renderer, renderer.columns / 6 + 2,
+            renderer.rows / 4 + renderer.rows / 2 - 2, "[ Apply ]") &&
+        test_editor_ui_text_at(
+            &renderer, renderer.columns / 6 + 12,
+            renderer.rows / 4 + renderer.rows / 2 - 2,
+            "Enter: apply  Esc: cancel") &&
+        test_editor_ui_text_at(
+            &renderer,
+            renderer.columns / 6 + renderer.columns * 2 / 3 - 12,
+            renderer.rows / 4 + renderer.rows / 2 - 2, "[ Cancel ]"));
+
+    editor.modal = TUICON_EDITOR_MODAL_REPLACE;
+    editor.modal_field = 0U;
+    tuicon_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    TUICON_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_text_at(
+            &renderer, renderer.columns / 6 + 2,
+            renderer.rows / 4 + renderer.rows / 2 - 2, "[ Replace ]") &&
+        test_editor_ui_text_at(
+            &renderer, renderer.columns / 6 + 14,
+            renderer.rows / 4 + renderer.rows / 2 - 2, "[ All ]") &&
+        test_editor_ui_text_at(
+            &renderer, renderer.columns / 6 + 22,
+            renderer.rows / 4 + renderer.rows / 2 - 2,
+            "Tab: field  Enter: replace  Ctrl+A: all") &&
+        test_editor_ui_text_at(
+            &renderer,
+            renderer.columns / 6 + renderer.columns * 2 / 3 - 12,
+            renderer.rows / 4 + renderer.rows / 2 - 2, "[ Cancel ]"));
 
     editor.modal = TUICON_EDITOR_MODAL_NONE;
     TUICON_TEST_EDITOR_UI_CHECK(

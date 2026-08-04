@@ -51,8 +51,8 @@ native-plugin trust choices; text-entry fields still accept normal keyboard or
 paste input.
 
 The syntax selector offers automatic detection, disabled highlighting, the
-built-in C/C++/Python lexers, and any declarative or native definition loaded
-for the process. Declarative `.tuicon-syntax` files are parsed as bounded data.
+built-in C/C++/Python/Markdown lexers, and any declarative or native definition
+loaded for the process. Declarative `.tuicon-syntax` files are parsed as bounded data.
 Selecting a native `.so` first shows its canonical path and file identity in a
 security warning. Loading occurs only after Trust Once or Always trust and
 auto-load this exact file; Cancel or `Esc` does not execute it. Trust Once is
