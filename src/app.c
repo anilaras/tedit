@@ -1,10 +1,11 @@
 #include "tuicon/app.h"
 #include "tuicon/editor_ui.h"
 #include "tuicon/plugin_trust.h"
+#include "tuicon/unicode.h"
+#include "tuicon/poll.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,25 +21,16 @@ static TuiconTab *tuicon_app_active_tab(TuiconApp *app) {
     return app != NULL && app->active_tab < app->tab_count ? &app->tabs[app->active_tab] : NULL;
 }
 
-/* Keep the scroll position in the same bounded byte range used by the
- * renderer.  Without this, a position beyond the visible history is clamped
- * only while drawing and PageDown appears to have no effect for many presses. */
+/* Terminal history is measured in rendered rows; HEX history uses RX bytes. */
 static size_t tuicon_app_scroll_limit(const TuiconTab *tab) {
-    int columns, rows;
+    int rows;
     size_t visible, take;
     if (tab == NULL) return 0U;
-    columns = tab->ui.layout.terminal.width - 3;
-    rows = tab->ui.layout.terminal.height - 3;
-    if (columns <= 0 || rows <= 0) return 0U;
-    if (tab->ui.hex_open) {
-        rows = tab->ui.layout.terminal.height - 4;
-        if (rows <= 0) return 0U;
-        visible = (size_t)rows * 16U;
-        if (visible > 256U) visible = 256U;
-    } else {
-        visible = (size_t)columns * (size_t)rows;
-        if (visible > 4096U) visible = 4096U;
-    }
+    if (!tab->ui.hex_open) return tab->emulator.history_length;
+    rows = tab->ui.layout.terminal.height - 4;
+    if (rows <= 0) return 0U;
+    visible = (size_t)rows * 16U;
+    if (visible > 256U) visible = 256U;
     take = tab->serial.rx.length < visible ? tab->serial.rx.length : visible;
     return tab->serial.rx.length - take;
 }
@@ -241,8 +233,12 @@ static bool tuicon_app_resize_emulators(TuiconApp *app) {
     rows = app->terminal.rows - 7;
     if (columns <= 0 || rows <= 0) return false;
     for (index = 0U; index < app->tab_count; index++) {
-        if (app->tabs[index].kind == TUICON_TAB_SERIAL &&
-            !tuicon_terminal_emulator_resize(&app->tabs[index].emulator, columns, rows)) return false;
+        if (app->tabs[index].kind == TUICON_TAB_SERIAL) {
+            if (!tuicon_terminal_emulator_resize(&app->tabs[index].emulator, columns, rows)) return false;
+            if (!app->tabs[index].ui.hex_open) {
+                app->tabs[index].ui.scroll_offset = app->tabs[index].emulator.view_offset;
+            }
+        }
     }
     return true;
 }
@@ -492,13 +488,14 @@ static void tuicon_app_receive_serial(void *context, const uint8_t *data, size_t
     /* scroll_offset is measured from the live end of the RX ring.  Preserve
      * the inspected position while new bytes arrive instead of letting the
      * detached view drift back toward live output. */
-    if (!tab->ui.follow && tab->ui.scroll_offset > 0U) {
+    if (tab->ui.hex_open && !tab->ui.follow && tab->ui.scroll_offset > 0U) {
         size_t limit = tuicon_app_scroll_limit(tab);
         size_t remaining = limit > tab->ui.scroll_offset ?
                            limit - tab->ui.scroll_offset : 0U;
         tab->ui.scroll_offset += length < remaining ? length : remaining;
     }
     tuicon_terminal_emulator_feed(&tab->emulator, data, length);
+    if (!tab->ui.hex_open) tab->ui.scroll_offset = tab->emulator.view_offset;
     tuicon_app_log_bytes(tab, "RX", data, length);
 }
 
@@ -673,12 +670,17 @@ static void tuicon_app_close_tab(TuiconApp *app, size_t index) {
 
 static bool tuicon_app_update_selection(TuiconTab *tab, bool begin) {
     size_t start, end;
-    if (tab == NULL || !tuicon_ui_terminal_selection_range(&tab->ui, &tab->serial.rx,
-                                                            tab->ui.selection_mouse_x, tab->ui.selection_mouse_y,
-                                                            &start, &end)) {
+    int x, y;
+    if (tab == NULL) return false;
+    x = tab->ui.selection_mouse_x - tab->ui.layout.terminal.x - 2;
+    y = tab->ui.selection_mouse_y - tab->ui.layout.terminal.y - 2;
+    if (tab->ui.hex_open || x < 0 || y < 0 ||
+        x >= tab->emulator.columns || y >= tab->emulator.rows) {
         if (begin) tab->ui.selection_active = false;
         return false;
     }
+    start = (size_t)y * (size_t)tab->emulator.columns + (size_t)x;
+    end = start + 1U;
     if (begin) {
         tab->ui.selection_anchor_start = start;
         tab->ui.selection_anchor_end = end;
@@ -724,18 +726,27 @@ static void tuicon_app_copy_selection(TuiconApp *app, TuiconTab *tab) {
     uint8_t *data;
     if (app == NULL || tab == NULL) return;
     if (!tab->ui.selection_active || tab->ui.selection_end <= tab->ui.selection_start ||
-        tab->ui.selection_end > tab->serial.rx.length) {
+        tab->ui.selection_end > tab->emulator.cell_count) {
         tuicon_ui_set_status(&tab->ui, "Select terminal text before copying.");
         return;
     }
-    length = tab->ui.selection_end - tab->ui.selection_start;
+    length = (tab->ui.selection_end - tab->ui.selection_start) * 5U;
     if (length > TUICON_CLIPBOARD_MAX_BYTES) {
         tuicon_ui_set_status(&tab->ui, "Selection exceeds the 64 MiB clipboard limit."); return;
     }
     data = malloc(length);
     if (data == NULL) { tuicon_ui_set_status(&tab->ui, "Cannot allocate clipboard."); return; }
-    copied = tuicon_buffer_peek(&tab->serial.rx, tab->ui.selection_start, data, length);
-    if (copied == 0U || !tuicon_app_clipboard_set(app, data, copied, true, true)) {
+    copied = 0U;
+    for (size_t position = tab->ui.selection_start; position < tab->ui.selection_end; position++) {
+        int x = (int)(position % (size_t)tab->emulator.columns);
+        int y = (int)(position / (size_t)tab->emulator.columns);
+        const TuiconVtCell *cell = tuicon_terminal_emulator_view_cell(&tab->emulator, x, y);
+        if (x == 0 && position > tab->ui.selection_start) data[copied++] = '\n';
+        if (cell != NULL && cell->glyph != 0U) {
+            copied += tuicon_utf8_encode(cell->glyph, data + copied);
+        }
+    }
+    if (copied == 0U || !tuicon_app_clipboard_set(app, data, copied, false, true)) {
         free(data); tuicon_ui_set_status(&tab->ui, "Selected text is no longer available."); return;
     }
     free(data);
@@ -1234,7 +1245,7 @@ static void tuicon_app_system_clipboard_result(
         const uint8_t *data;
         size_t length;
         data = tuicon_system_clipboard_data(&app->system_clipboard, &length);
-        if (tuicon_app_clipboard_set(app, data, length, false, false) &&
+        if (tuicon_app_clipboard_set(app, data, length, app->system_clipboard.binary, false) &&
             tab != NULL) {
             tuicon_app_paste_bytes(app, tab);
         } else if (tab != NULL) {
@@ -1301,6 +1312,7 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         if (tab->serial.fd >= 0) { tuicon_serial_close(&tab->serial); tuicon_ui_set_status(&tab->ui, "Disconnected."); }
         else if (tab->ui.port_count == 0U) tuicon_ui_set_status(&tab->ui, "No serial ports found.");
         else if (tuicon_serial_open(&tab->serial, tab->ui.ports[tab->ui.selected_port], &tab->serial.config, error, sizeof(error))) {
+            tuicon_terminal_emulator_reset(&tab->emulator);
             tab->ui.scroll_offset = 0U;
             tab->ui.follow = true;
             tab->ui.selection_active = false;
@@ -1368,6 +1380,8 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
         tab->ui.hex_open = !tab->ui.hex_open; tab->ui.ports_open = false; tab->ui.settings_open = false; tab->ui.settings_choice_open = false; tab->ui.custom_baud_open = false;
         if (tab->ui.hex_open) tab->ui.batch_send_open = false;
         tab->ui.scroll_offset = 0U;
+        tab->ui.follow = true;
+        tuicon_terminal_emulator_scroll(&tab->emulator, 0U);
         tuicon_ui_set_status(&tab->ui, tab->ui.hex_open ? "HEX mode: edit bytes, then press Enter to send." : "HEX mode closed."); break;
     case ACTION_SEND_HEX:
         if (tab->serial.fd < 0) tuicon_ui_set_status(&tab->ui, "Cannot send HEX: no serial port connected.");
@@ -1395,6 +1409,7 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     case ACTION_APPLY_CUSTOM_BAUD: tuicon_app_apply_custom_baud(tab); break;
     case ACTION_CLEAR_VIEW:
         tuicon_buffer_clear(&tab->serial.rx);
+        tuicon_terminal_emulator_reset(&tab->emulator);
         tab->ui.scroll_offset = 0U;
         tab->ui.follow = true;
         tab->ui.selection_active = false;
@@ -1404,10 +1419,11 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
     case ACTION_SCROLL_UP:
         {
             size_t limit = tuicon_app_scroll_limit(tab);
+            size_t step = tab->ui.hex_open ? TUICON_SCROLL_STEP_BYTES : 3U;
             size_t remaining = limit > tab->ui.scroll_offset ?
                                limit - tab->ui.scroll_offset : 0U;
-            tab->ui.scroll_offset += remaining < TUICON_SCROLL_STEP_BYTES ?
-                                    remaining : TUICON_SCROLL_STEP_BYTES;
+            tab->ui.scroll_offset += remaining < step ? remaining : step;
+            if (!tab->ui.hex_open) tuicon_terminal_emulator_scroll(&tab->emulator, tab->ui.scroll_offset);
             tab->ui.follow = tab->ui.scroll_offset == 0U;
             tab->ui.selection_active = false;
             tab->ui.selection_dragging = false;
@@ -1420,25 +1436,37 @@ static void tuicon_app_action(TuiconApp *app, TuiconAction action) {
                 tab->ui.scroll_offset = limit;
             }
         }
-        tab->ui.scroll_offset = tab->ui.scroll_offset < TUICON_SCROLL_STEP_BYTES ?
-                               0U : tab->ui.scroll_offset - TUICON_SCROLL_STEP_BYTES;
+        {
+            size_t step = tab->ui.hex_open ? TUICON_SCROLL_STEP_BYTES : 3U;
+            tab->ui.scroll_offset = tab->ui.scroll_offset < step ? 0U : tab->ui.scroll_offset - step;
+            if (!tab->ui.hex_open) tuicon_terminal_emulator_scroll(&tab->emulator, tab->ui.scroll_offset);
+        }
         tab->ui.follow = tab->ui.scroll_offset == 0U;
         tab->ui.selection_active = false;
         tab->ui.selection_dragging = false;
         break;
     case ACTION_SCROLL_HOME:
         tab->ui.scroll_offset = tuicon_app_scroll_limit(tab);
+        if (!tab->ui.hex_open) tuicon_terminal_emulator_scroll(&tab->emulator, tab->ui.scroll_offset);
         tab->ui.follow = tab->ui.scroll_offset == 0U;
         tab->ui.selection_active = false;
         tab->ui.selection_dragging = false;
         break;
     case ACTION_SCROLL_END:
+        tuicon_terminal_emulator_scroll(&tab->emulator, 0U);
         tab->ui.scroll_offset = 0U;
         tab->ui.follow = true;
         tab->ui.selection_active = false;
         tab->ui.selection_dragging = false;
         break;
-    case ACTION_TOGGLE_FOLLOW: tab->ui.follow = !tab->ui.follow; break;
+    case ACTION_TOGGLE_FOLLOW:
+        tab->ui.follow = !tab->ui.follow;
+        tab->emulator.follow = tab->ui.follow;
+        if (tab->ui.follow) {
+            tab->ui.scroll_offset = 0U;
+            tuicon_terminal_emulator_scroll(&tab->emulator, 0U);
+        }
+        break;
     case ACTION_TOGGLE_VIEW_MODE: tab->ui.view_mode = (TuiconViewMode)((tab->ui.view_mode + 1) % 3); break;
     case ACTION_FORCE_REDRAW: app->renderer.force_full = true; break;
     case ACTION_NEW_TAB_MENU:
@@ -2299,6 +2327,10 @@ static void tuicon_app_redraw(TuiconApp *app) {
     }
     tab->ui.suppress_cursor = app->file_browser.active;
     if (tab->kind == TUICON_TAB_SERIAL) {
+        if (!tab->ui.hex_open) {
+            tab->ui.scroll_offset = tab->emulator.view_offset;
+            tab->ui.follow = tab->emulator.follow;
+        }
         tuicon_ui_render(&tab->ui, &app->renderer, &tab->serial, &tab->emulator,
                          labels, app->tab_count, app->active_tab);
     } else {
@@ -2568,7 +2600,14 @@ static int tuicon_app_run_allocated(TuiconApp *app_state,
             if (tuicon_app_resize_emulators(&app)) app.needs_redraw = true;
             else tuicon_ui_set_status(&tuicon_app_active_tab(&app)->ui, "Terminal screen resize failed.");
         }
-        if (result > 0 && (fds[0].revents & POLLIN) != 0) { ssize_t read_count = read(app.terminal.input_fd, input, sizeof(input)); if (read_count > 0) tuicon_input_feed(&app.input, input, (size_t)read_count); }
+        if (result > 0 && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) app.should_quit = true;
+        if (result > 0 && (fds[0].revents & POLLIN) != 0) {
+            ssize_t read_count = tuicon_terminal_read_input(&app.terminal, input, sizeof(input));
+            if (read_count > 0) tuicon_input_feed(&app.input, input, (size_t)read_count);
+            else if (read_count < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                app.should_quit = true;
+            }
+        }
         if (result > 0) {
             for (index = 1U; index < (size_t)count; index++) {
                 TuiconTab *event_tab;

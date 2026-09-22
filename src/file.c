@@ -37,6 +37,9 @@ static bool tuicon_file_copy_path(char destination[TUICON_FILE_PATH_CAPACITY], c
 
 static bool tuicon_file_absolute_new_path(const char *path,
                                           char destination[TUICON_FILE_PATH_CAPACITY]) {
+#ifdef _WIN32
+    return tuicon_win_fullpath(path, destination, TUICON_FILE_PATH_CAPACITY) != NULL;
+#else
     char current[TUICON_FILE_PATH_CAPACITY];
     int result;
     if (path == NULL || path[0] == '\0') return false;
@@ -44,6 +47,7 @@ static bool tuicon_file_absolute_new_path(const char *path,
     if (getcwd(current, sizeof(current)) == NULL) return false;
     result = snprintf(destination, TUICON_FILE_PATH_CAPACITY, "%s/%s", current, path);
     return result >= 0 && (size_t)result < TUICON_FILE_PATH_CAPACITY;
+#endif
 }
 
 static bool tuicon_file_read_all(int fd, size_t length, uint8_t **data) {
@@ -102,17 +106,17 @@ static bool tuicon_file_decode_utf16(const uint8_t *input, size_t input_length, 
     size_t decoded_length = 0U, decoded_capacity = 0U, index = 0U;
     if ((input_length & 1U) != 0U) return false;
     while (index < input_length) {
-        uint16_t first = little_endian ?
+        uint16_t first = (uint16_t)(little_endian ?
             (uint16_t)((uint16_t)input[index] | (uint16_t)((uint16_t)input[index + 1U] << 8U)) :
-            (uint16_t)((uint16_t)((uint16_t)input[index] << 8U) | (uint16_t)input[index + 1U]);
+            (uint16_t)((uint16_t)((uint16_t)input[index] << 8U) | (uint16_t)input[index + 1U]));
         uint32_t value = first;
         index += 2U;
         if (first >= 0xd800U && first <= 0xdbffU) {
             uint16_t second;
             if (index + 1U >= input_length) { free(decoded); return false; }
-            second = little_endian ?
+            second = (uint16_t)(little_endian ?
                 (uint16_t)((uint16_t)input[index] | (uint16_t)((uint16_t)input[index + 1U] << 8U)) :
-                (uint16_t)((uint16_t)((uint16_t)input[index] << 8U) | (uint16_t)input[index + 1U]);
+                (uint16_t)((uint16_t)((uint16_t)input[index] << 8U) | (uint16_t)input[index + 1U]));
             if (second < 0xdc00U || second > 0xdfffU) { free(decoded); return false; }
             value = 0x10000U + (((uint32_t)first - 0xd800U) << 10U) +
                     ((uint32_t)second - 0xdc00U);
@@ -169,7 +173,7 @@ static bool tuicon_file_iconv_convert(const char *to, const char *from,
 #endif
 
 static void tuicon_file_record_stat(TuiconFileInfo *info, const struct stat *status) {
-    info->device = status->st_dev; info->inode = status->st_ino; info->disk_size = status->st_size;
+    info->device = (uint64_t)status->st_dev; info->inode = (uint64_t)status->st_ino; info->disk_size = status->st_size;
     info->modified = status->st_mtim; info->mode = status->st_mode & 07777U;
     info->read_only = access(info->real_path, W_OK) != 0;
 }
@@ -433,6 +437,9 @@ static bool tuicon_file_parent(const char *path, char *directory, size_t directo
     size_t length;
     if (slash == NULL) return snprintf(directory, directory_capacity, ".") > 0;
     length = slash == path ? 1U : (size_t)(slash - path);
+#ifdef _WIN32
+    if (slash == path + 2 && path[1] == ':') length = 3U;
+#endif
     if (length >= directory_capacity) return false;
     memcpy(directory, path, length); directory[length] = '\0'; return true;
 }
@@ -511,11 +518,15 @@ TuiconFileResult tuicon_file_save(TuiconDocument *document, TuiconFileInfo *info
     if (result < 0 || (size_t)result >= sizeof(temporary)) goto cleanup;
     fd = mkstemp(temporary);
     if (fd < 0) { tuicon_file_error(error, error_capacity, "Cannot create temporary save file"); goto cleanup; }
+#ifndef _WIN32
     (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#endif
     if (fchmod(fd, info->existed ? info->mode : 0600) != 0 ||
         !tuicon_file_write_all(fd, output + prefix, output_length - prefix) ||
         fsync(fd) != 0 || close(fd) != 0) {
-        fd = -1; tuicon_file_error(error, error_capacity, "Cannot write file safely"); goto cleanup;
+        int saved = errno;
+        (void)close(fd); fd = -1; errno = saved;
+        tuicon_file_error(error, error_capacity, "Cannot write file safely"); goto cleanup;
     }
     fd = -1;
     if (!overwrite_conflict && !tuicon_file_current_matches(info)) {
@@ -531,6 +542,7 @@ TuiconFileResult tuicon_file_save(TuiconDocument *document, TuiconFileInfo *info
         tuicon_file_error(error, error_capacity, "Cannot replace destination file"); goto cleanup;
     }
     temporary[0] = '\0';
+#ifndef _WIN32
 #ifdef O_DIRECTORY
     directory_fd = open(directory, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
 #else
@@ -554,6 +566,7 @@ TuiconFileResult tuicon_file_save(TuiconDocument *document, TuiconFileInfo *info
         goto cleanup;
     }
     directory_fd = -1;
+#endif
     if (stat(info->real_path, &status) != 0) {
         tuicon_file_error(error, error_capacity, "File saved but metadata refresh failed"); goto cleanup;
     }
@@ -570,12 +583,18 @@ cleanup:
 bool tuicon_file_is_path_like(const char *text) {
     const char *dot;
     if (text == NULL || text[0] == '\0') return false;
+#ifdef _WIN32
+    if (strchr(text, '\\') != NULL || (text[0] != '\0' && text[1] == ':')) return true;
+#endif
     if (text[0] == '/' || text[0] == '.' || strchr(text, '/') != NULL) return true;
     dot = strrchr(text, '.');
     return dot != NULL && dot != text && dot[1] != '\0' && strchr(text, ' ') == NULL;
 }
 
 bool tuicon_file_is_tty_device(const char *path) {
+#ifdef _WIN32
+    return tuicon_win_com_name(path, NULL);
+#else
     struct stat status;
     int fd;
     bool tty;
@@ -585,4 +604,5 @@ bool tuicon_file_is_tty_device(const char *path) {
     tty = isatty(fd) != 0;
     (void)close(fd);
     return tty;
+#endif
 }

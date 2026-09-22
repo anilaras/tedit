@@ -43,6 +43,12 @@ SYNTAX_PLUGINS := $(WEB_SYNTAX_PLUGINS) $(BASH_SYNTAX_PLUGIN)
 
 .PHONY: all binary debug release install install-plugins install-html-plugin install-javascript-plugin install-css-plugin install-bash-plugin install-php-plugin install-twig-plugin plugins html-plugin javascript-plugin css-plugin bash-plugin php-plugin twig-plugin test sanitize fuzz-syntax clean lint format-check
 all: debug
+.PHONY: windows windows-test
+# Native MinGW-w64 builds; the resulting EXE uses only Windows system DLLs.
+windows:
+	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build-windows.ps1 -Configuration release
+windows-test:
+	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/build-windows.ps1 -Configuration test
 binary: $(BUILD)/tuicon
 plugins: html-plugin javascript-plugin css-plugin bash-plugin php-plugin twig-plugin
 html-plugin: $(HTML_SYNTAX_PLUGIN)

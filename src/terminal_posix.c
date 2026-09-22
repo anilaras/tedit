@@ -87,14 +87,18 @@ bool tuicon_terminal_start(TuiconTerminal *terminal, int input_fd, int output_fd
     raw.c_lflag &= (tcflag_t)~(ECHO | ICANON | IEXTEN | ISIG);
     raw.c_cc[VMIN] = 0; raw.c_cc[VTIME] = 0;
     if (tcsetattr(input_fd, TCSAFLUSH, &raw) != 0) goto failure;
-    if (!tuicon_terminal_write_all(output_fd, enable, (unsigned)strlen(enable))) goto failure;
     terminal->active = true;
+    if (!tuicon_terminal_write_all(output_fd, enable, (unsigned)strlen(enable))) goto failure;
     (void)tuicon_terminal_refresh_size(terminal);
     return true;
 failure:
     if (error != NULL && error_size > 0U) (void)snprintf(error, error_size, "terminal setup failed: %s", strerror(errno));
     tuicon_terminal_restore(terminal);
     return false;
+}
+
+ssize_t tuicon_terminal_read_input(TuiconTerminal *terminal, uint8_t *data, size_t capacity) {
+    return read(terminal->input_fd, data, capacity);
 }
 
 void tuicon_terminal_restore(TuiconTerminal *terminal) {

@@ -37,9 +37,9 @@ typedef struct TuiconFileInfo {
     char real_path[TUICON_FILE_PATH_CAPACITY];
     char encoding[TUICON_FILE_ENCODING_CAPACITY];
     TuiconFileEncodingKind encoding_kind;
-    dev_t device;
-    ino_t inode;
-    off_t disk_size;
+    uint64_t device;
+    uint64_t inode;
+    int64_t disk_size;
     struct timespec modified;
     mode_t mode;
     bool has_path;

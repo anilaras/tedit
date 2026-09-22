@@ -27,6 +27,28 @@ decoder -> context-specific UI mapping -> TuiconAction -> app mutation
 Serial and editor widgets never manipulate each other's state. Shared actions
 cover keyboard, mouse, top-bar, help, and command-palette routes.
 
+## Native Windows and serial history
+
+Windows builds select `terminal_windows.c`, `serial_windows.c`,
+`event_loop_windows.c`, and `system_clipboard_windows.c`. The small
+`windows_compat.h`/`platform_windows.c` adapter provides the shared file
+modules with UTF-8 paths, binary file descriptors, canonical identity and
+safe replacement. POSIX continues to use poll, termios and its existing
+helper processes.
+
+Windows serial state is allocated separately from movable tabs, so overlapped
+I/O buffers and events keep stable addresses. A bounded descriptor table is
+owned by the single event-loop thread. The Windows wait adapter watches
+console/completion events and periodically checks receive queues while sleeping
+between checks. Native builds disable the optional POSIX plugin loader and
+external lint tools; built-in lint still runs.
+
+The VT model owns a bounded ring of rendered history rows (maximum 4096
+rows/262144 cells). Only full-screen upward scrolling of the primary screen
+adds history. A paused viewport advances its offset with incoming rows,
+including when the ring is full. The same cell accessor renders and copies
+history, preserving styles and avoiding partial escape-sequence replay.
+
 ## Documents and files
 
 `TuiconDocument` is a bounded piece table over immutable original and append

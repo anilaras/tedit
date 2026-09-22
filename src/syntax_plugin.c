@@ -38,6 +38,11 @@ static void tuicon_syntax_plugin_copy(char *destination, size_t capacity,
 
 bool tuicon_syntax_plugin_inspect(const char *path, TuiconSyntaxPluginIdentity *identity,
                                   char *error, size_t error_capacity) {
+#if defined(_WIN32) && !TUICON_HAVE_DLOPEN
+    (void)path; (void)identity;
+    tuicon_syntax_plugin_error(error, error_capacity, "Native syntax plugins are disabled in this Windows build.");
+    return false;
+#else
     struct stat status;
     char *resolved;
     size_t path_length;
@@ -71,6 +76,7 @@ bool tuicon_syntax_plugin_inspect(const char *path, TuiconSyntaxPluginIdentity *
     identity->mtime_nanoseconds = (int64_t)status.st_mtim.tv_nsec;
     free(resolved);
     return true;
+#endif
 }
 
 bool tuicon_syntax_plugin_validate_descriptor(

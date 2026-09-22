@@ -26,15 +26,36 @@ static void tuicon_vt_fill(TuiconTerminalEmulator *emulator, int left, int top, 
     emulator->dirty = true;
 }
 
+static void tuicon_vt_remember_row(TuiconTerminalEmulator *emulator, int row) {
+    size_t slot;
+    if (emulator->history_capacity == 0U) return;
+    if (emulator->history_length < emulator->history_capacity) {
+        slot = (emulator->history_head + emulator->history_length++) % emulator->history_capacity;
+    } else {
+        slot = emulator->history_head;
+        emulator->history_head = (slot + 1U) % emulator->history_capacity;
+    }
+    memcpy(emulator->history + slot * (size_t)emulator->columns,
+           emulator->cells + (size_t)row * (size_t)emulator->columns,
+           (size_t)emulator->columns * sizeof(*emulator->cells));
+    if (!emulator->follow && emulator->view_offset < emulator->history_length) {
+        emulator->view_offset++;
+    }
+}
+
 static void tuicon_vt_scroll_up(TuiconTerminalEmulator *emulator, unsigned lines) {
     size_t width, count;
     int y;
-    if (emulator == NULL || lines == 0U || emulator->scroll_top >= emulator->scroll_bottom) return;
+    if (emulator == NULL || lines == 0U || emulator->scroll_top > emulator->scroll_bottom) return;
     if (lines > (unsigned)(emulator->scroll_bottom - emulator->scroll_top + 1)) {
         lines = (unsigned)(emulator->scroll_bottom - emulator->scroll_top + 1);
     }
     width = (size_t)emulator->columns;
     count = (size_t)(emulator->scroll_bottom - emulator->scroll_top + 1) * width;
+    if (!emulator->alternate_screen && emulator->scroll_top == 0 &&
+        emulator->scroll_bottom == emulator->rows - 1) {
+        for (y = 0; y < (int)lines; y++) tuicon_vt_remember_row(emulator, y);
+    }
     memmove(emulator->cells + tuicon_vt_index(emulator, 0, emulator->scroll_top),
             emulator->cells + tuicon_vt_index(emulator, 0, emulator->scroll_top + (int)lines),
             (count - (size_t)lines * width) * sizeof(*emulator->cells));
@@ -47,7 +68,7 @@ static void tuicon_vt_scroll_up(TuiconTerminalEmulator *emulator, unsigned lines
 static void tuicon_vt_scroll_down(TuiconTerminalEmulator *emulator, unsigned lines) {
     size_t width, count;
     int y;
-    if (emulator == NULL || lines == 0U || emulator->scroll_top >= emulator->scroll_bottom) return;
+    if (emulator == NULL || lines == 0U || emulator->scroll_top > emulator->scroll_bottom) return;
     if (lines > (unsigned)(emulator->scroll_bottom - emulator->scroll_top + 1)) {
         lines = (unsigned)(emulator->scroll_bottom - emulator->scroll_top + 1);
     }
@@ -352,13 +373,38 @@ static void tuicon_vt_utf8(TuiconTerminalEmulator *emulator, uint8_t byte) {
 }
 
 bool tuicon_terminal_emulator_resize(TuiconTerminalEmulator *emulator, int columns, int rows) {
-    TuiconVtCell *primary, *alternate, *old_primary, *old_alternate;
-    size_t count, bytes;
+    TuiconVtCell *primary, *alternate, *old_primary, *old_alternate, *history;
+    size_t count, bytes, history_capacity, history_length, index;
     int copy_columns, copy_rows, old_columns, old_rows, y;
     if (emulator == NULL || columns <= 0 || rows <= 0 || !tuicon_size_multiply((size_t)columns, (size_t)rows, &count) ||
         count > TUICON_VT_MAX_CELLS || !tuicon_size_multiply(count, sizeof(*primary), &bytes)) return false;
+    if (columns == emulator->columns && rows == emulator->rows) return true;
+    history_capacity = TUICON_VT_HISTORY_CELLS / (size_t)columns;
+    if (history_capacity > TUICON_VT_HISTORY_ROWS) history_capacity = TUICON_VT_HISTORY_ROWS;
     primary = calloc(1U, bytes); alternate = calloc(1U, bytes);
-    if (primary == NULL || alternate == NULL) { free(primary); free(alternate); return false; }
+    history = history_capacity > 0U ?
+              calloc(history_capacity * (size_t)columns, sizeof(*history)) : NULL;
+    if (primary == NULL || alternate == NULL || (history_capacity > 0U && history == NULL)) {
+        free(primary); free(alternate); free(history); return false;
+    }
+    history_length = emulator->history_length < history_capacity ?
+                     emulator->history_length : history_capacity;
+    for (index = 0U; index < history_capacity * (size_t)columns; index++) {
+        history[index].glyph = ' ';
+    }
+    for (index = 0U; index < history_length; index++) {
+        size_t old_row = (emulator->history_head + emulator->history_length - history_length + index) %
+                         emulator->history_capacity;
+        size_t width = (size_t)(columns < emulator->columns ? columns : emulator->columns);
+        memcpy(history + index * (size_t)columns,
+               emulator->history + old_row * (size_t)emulator->columns, width * sizeof(*history));
+    }
+    free(emulator->history);
+    emulator->history = history;
+    emulator->history_capacity = history_capacity;
+    emulator->history_length = history_length;
+    emulator->history_head = 0U;
+    if (emulator->view_offset > history_length) emulator->view_offset = history_length;
     old_primary = emulator->primary_cells;
     old_alternate = emulator->alternate_cells;
     old_columns = emulator->columns;
@@ -392,6 +438,27 @@ bool tuicon_terminal_emulator_resize(TuiconTerminalEmulator *emulator, int colum
     return true;
 }
 
+void tuicon_terminal_emulator_scroll(TuiconTerminalEmulator *emulator, size_t offset) {
+    if (emulator == NULL) return;
+    emulator->view_offset = offset < emulator->history_length ? offset : emulator->history_length;
+    emulator->follow = emulator->view_offset == 0U;
+    emulator->dirty = true;
+}
+
+const TuiconVtCell *tuicon_terminal_emulator_view_cell(
+    const TuiconTerminalEmulator *emulator, int x, int y) {
+    size_t row;
+    if (emulator == NULL || x < 0 || y < 0 || x >= emulator->columns || y >= emulator->rows) return NULL;
+    if (emulator->view_offset == 0U) return tuicon_terminal_emulator_cell(emulator, x, y);
+    row = emulator->history_length - emulator->view_offset + (size_t)y;
+    if (row < emulator->history_length) {
+        size_t slot = (emulator->history_head + row) % emulator->history_capacity;
+        return &emulator->history[slot * (size_t)emulator->columns + (size_t)x];
+    }
+    row -= emulator->history_length;
+    return &emulator->primary_cells[row * (size_t)emulator->columns + (size_t)x];
+}
+
 bool tuicon_terminal_emulator_init(TuiconTerminalEmulator *emulator, int columns, int rows) {
     if (emulator == NULL) return false;
     memset(emulator, 0, sizeof(*emulator));
@@ -405,11 +472,13 @@ bool tuicon_terminal_emulator_init(TuiconTerminalEmulator *emulator, int columns
 
 void tuicon_terminal_emulator_destroy(TuiconTerminalEmulator *emulator) {
     if (emulator == NULL) return;
-    free(emulator->primary_cells); free(emulator->alternate_cells); memset(emulator, 0, sizeof(*emulator));
+    free(emulator->history); free(emulator->primary_cells); free(emulator->alternate_cells); memset(emulator, 0, sizeof(*emulator));
 }
 
 void tuicon_terminal_emulator_reset(TuiconTerminalEmulator *emulator) {
     if (emulator == NULL || emulator->cells == NULL) return;
+    emulator->history_length = 0U; emulator->history_head = 0U;
+    emulator->view_offset = 0U; emulator->follow = true;
     emulator->cursor_x = 0; emulator->cursor_y = 0; emulator->saved_cursor_x = 0; emulator->saved_cursor_y = 0;
     emulator->scroll_top = 0; emulator->scroll_bottom = emulator->rows - 1;
     emulator->foreground = TUICON_VT_COLOR_DEFAULT; emulator->background = TUICON_VT_COLOR_DEFAULT;

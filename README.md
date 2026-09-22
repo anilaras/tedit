@@ -1,9 +1,10 @@
 # TUICON
 
-TUICON is a dependency-light, single-process POSIX terminal workspace. One
+TUICON is a dependency-light, single-process terminal workspace for Linux/POSIX and native Windows. One
 TUICON process can keep serial consoles running while other tabs edit text or
 binary files. It uses `poll()`, `termios`, an internal VT/xterm screen model,
-and its own cell renderer; `ncurses` and a shell are not required.
+and its own cell renderer on POSIX; Windows uses native console and COM APIs.
+`ncurses` and a shell are not required at runtime.
 
 ![TUICON serial terminal view](Screenshot.png)
 
@@ -13,6 +14,7 @@ and its own cell renderer; `ncurses` and a shell are not required.
 - Starts in a text editor when no file, text, or serial operand is supplied
 - Built-in Open/Save As file browser with keyboard and mouse navigation,
   directory traversal, hidden-file toggle, and bounded listings
+- Serial scrollback by rendered row, with colors and an anchored reading position
 - Background serial I/O for inactive tabs, with independent settings,
   emulator state, RX/TX buffers, and capture logs
 - Piece-table documents with 512 MiB file and 64 MiB undo-history limits
@@ -90,6 +92,36 @@ make sanitize
 make lint
 make format-check
 ```
+
+## Windows (standalone EXE)
+
+On Windows 10/11, build with a native MinGW-w64 GCC compiler:
+
+```powershell
+.\tools\build-windows.cmd
+.\tuicon.cmd
+.\tuicon.cmd --device COM3 --baud 115200
+```
+
+The executable is `build/windows-native/release/tuicon.exe`. Copy that EXE
+to another Windows computer and run it directly; MSYS2, WSL, a compiler,
+and additional runtime DLLs are not needed there. A compiler on PATH is used
+first; the build script also recognizes the usual MSYS2 UCRT64 compiler
+location. Set `TUICON_CC` to another native MinGW-w64 `gcc.exe` if needed.
+
+```powershell
+.\tools\build-windows.cmd -Configuration debug
+.\tools\build-windows.cmd -Configuration test
+```
+
+Windows supports COM discovery, `COM1`/`COM12` operands, serial settings,
+asynchronous RX/TX, mouse/keyboard input, Unicode paths, UTF-8/UTF-16 and
+binary editing, and the native clipboard. The Windows build uses built-in
+lint checks; optional external linters, native `.so` plugins and `iconv`
+legacy encodings remain POSIX build capabilities. Declarative syntax
+definitions and built-in highlighting work on both platforms.
+
+See [Windows build and verification](docs/windows.md) for details.
 
 ## Command-line use
 
@@ -193,7 +225,7 @@ Serial tabs retain the established controls:
 | `Ctrl+O` | Connect/disconnect |
 | `Ctrl+C` / `Ctrl+V` | Copy selection / send clipboard |
 | `PageUp` / `PageDown` / wheel | Scroll RX history |
-| `End` | Resume live follow |
+| `End` while in scrollback | Resume live follow |
 
 `F1` through `F9` remain TUICON actions even when the serial terminal has
 input focus; they are never accidentally transmitted. `F10` through `F12`,

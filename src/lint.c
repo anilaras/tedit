@@ -2,20 +2,25 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
+#include "tuicon/poll.h"
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifndef _WIN32
 #include <sys/wait.h>
+#endif
 #include <unistd.h>
 
+#ifndef _WIN32
 static void tuicon_lint_error(char *error, size_t capacity, const char *message) {
     if (error != NULL && capacity > 0U) {
         (void)snprintf(error, capacity, "%s", message);
     }
 }
+
+#endif
 
 static void tuicon_lint_add(TuiconLintJob *job, size_t line, size_t column,
                             TuiconLintSeverity severity, const char *message) {
@@ -36,6 +41,7 @@ static void tuicon_lint_close_runtime(TuiconLintJob *job, bool terminate) {
     if (job->output_fd >= 0) {
         (void)close(job->output_fd); job->output_fd = -1;
     }
+#ifndef _WIN32
     if (job->pid > 0) {
         int status;
         if (terminate) (void)kill(job->pid, SIGKILL);
@@ -44,6 +50,9 @@ static void tuicon_lint_close_runtime(TuiconLintJob *job, bool terminate) {
         }
         job->pid = -1;
     }
+#else
+    (void)terminate;
+#endif
     if (job->snapshot_path[0] != '\0') {
         (void)unlink(job->snapshot_path); job->snapshot_path[0] = '\0';
     }
@@ -67,6 +76,7 @@ void tuicon_lint_invalidate(TuiconLintJob *job) {
     job->tool[0] = '\0';
 }
 
+#ifndef _WIN32
 static bool tuicon_lint_write_document(int fd, const TuiconDocument *document) {
     uint8_t buffer[8192];
     size_t offset = 0U;
@@ -130,6 +140,8 @@ static const char *tuicon_lint_choose_tool(TuiconSyntaxFlavor flavor) {
     }
     return NULL;
 }
+
+#endif
 
 typedef enum TuiconLintScanMode {
     TUICON_LINT_SCAN_NORMAL,
@@ -350,6 +362,7 @@ static void tuicon_lint_builtin(TuiconLintJob *job, const TuiconDocument *docume
     }
 }
 
+#ifndef _WIN32
 static bool tuicon_lint_snapshot(TuiconLintJob *job,
                                  const TuiconDocument *document,
                                  char *error, size_t error_capacity) {
@@ -405,17 +418,26 @@ static void tuicon_lint_child(TuiconLintJob *job, TuiconSyntaxFlavor flavor,
     _exit(errno == ENOENT ? 127 : 126);
 }
 
+#endif
+
 bool tuicon_lint_start(TuiconLintJob *job, const TuiconDocument *document,
                        TuiconSyntaxFlavor flavor, char *error, size_t error_capacity) {
+#ifndef _WIN32
     const char *tool;
     int pipes[2], flags;
     pid_t child;
+#endif
     if (job == NULL || document == NULL) return false;
     tuicon_lint_close_runtime(job, true);
     job->state = TUICON_LINT_IDLE; job->diagnostic_count = 0U;
     job->selected_diagnostic = 0U; job->output_length = 0U;
     job->output_truncated = false; job->tool[0] = '\0';
     tuicon_lint_builtin(job, document, flavor);
+#ifdef _WIN32
+    (void)error; (void)error_capacity;
+    job->state = TUICON_LINT_COMPLETE;
+    return true;
+#else
     tool = tuicon_lint_choose_tool(flavor);
     if (tool == NULL) {
         job->state = TUICON_LINT_COMPLETE;
@@ -457,8 +479,10 @@ bool tuicon_lint_start(TuiconLintJob *job, const TuiconDocument *document,
     }
     job->deadline.tv_sec += TUICON_LINT_TIMEOUT_SECONDS;
     return true;
+#endif
 }
 
+#ifndef _WIN32
 static bool tuicon_lint_reserve_output(TuiconLintJob *job, size_t wanted) {
     uint8_t *output;
     size_t next = job->output_capacity > 0U ? job->output_capacity : 4096U;
@@ -597,6 +621,13 @@ bool tuicon_lint_process(TuiconLintJob *job, short revents) {
     }
     return false;
 }
+
+#else
+bool tuicon_lint_process(TuiconLintJob *job, short revents) {
+    (void)job; (void)revents;
+    return false; /* Native builds complete the built-in checks synchronously. */
+}
+#endif
 
 void tuicon_lint_select(TuiconLintJob *job, int direction) {
     if (job == NULL || job->diagnostic_count == 0U) return;

@@ -77,7 +77,7 @@ typedef struct TuiconUi {
     bool selection_active;
     bool selection_dragging;
     bool selection_moved;
-    size_t scroll_offset;
+    size_t scroll_offset; /* Rendered rows in terminal view, bytes in HEX view. */
     char hex_editor[1024];
     size_t hex_editor_length;
     bool logging_enabled;

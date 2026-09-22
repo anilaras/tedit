@@ -31,14 +31,19 @@ visible.
 - `Ctrl+C` / `Ctrl+V`: copy selection / send clipboard
 - `Ctrl+K` or `Ctrl+L`: clear RX view
 - `PageUp`, `PageDown`, wheel: scroll
-- `End`: live follow
+- `End` while in scrollback: live follow
+- `Home` while in scrollback: oldest retained row
 
 `F1`-`F9` are always application actions. Other terminal keys are encoded for
 the peer, including xterm modifier sequences, CSI-u, modifyOtherKeys, cursor
 application mode, bracketed paste content, and `F10`-`F12`.
 
 When scrolling RX history, the terminal enters a `scrollback` view and keeps
-receiving data in the background. `End` returns to the live emulated terminal.
+receiving data in the background. Scrolling moves rendered rows, including short
+lines, and preserves their colors. The reading position stays anchored as new
+rows arrive until the bounded history evicts them. `End` returns to the live
+emulated terminal; at the live position Home/End are sent to the peer. Copying
+a selection uses the displayed cells, including when browsing history.
 
 The Ports, Serial Settings, HEX Send, Capture Log, Help, Rename, and Batch
 Send dialogs expose the keyboard operations as mouse buttons and include a

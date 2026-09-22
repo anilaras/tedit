@@ -30,6 +30,25 @@ cannot grow memory without a fixed limit.
 Temporary linter snapshots are created with mode `0600` and removed after the
 child completes, fails, or times out. Source files are never executed.
 
+## Windows backend
+
+Native Windows file handles are non-inheritable and use binary I/O.
+No-follow opens reject reparse points. File identity uses volume/file IDs,
+size and high-resolution modification time. Saved bytes are flushed before
+same-volume replacement; existing destination DACLs are copied to the temporary
+file before publication. New files inherit their directory's Windows ACL.
+
+COM paths are restricted to bounded, validated port names before creating
+the device path. Read/write buffers outlive pending overlapped I/O and are
+freed only after cancellation has completed. Console-control callbacks only
+request shutdown; the main flow restores the saved console modes and code
+pages. The Windows clipboard validates format sizes and Unicode input before
+allocating within the existing clipboard bound.
+
+The native build has no MSYS runtime and disables the optional POSIX plugin
+loader, persistent plugin trust store, and external process helpers.
+[Windows details](windows.md) describe the supported features and tests.
+
 ## Child processes
 
 TUICON does not call `system()`, `popen()`, or a command shell. Optional

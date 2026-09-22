@@ -54,6 +54,7 @@ bool test_ui_layout(void) {
             tuicon_renderer_destroy(&cursor_renderer); tuicon_renderer_destroy(&renderer); return false;
         }
     }
+#ifndef _WIN32
     {
         static const uint8_t copied[] = { 0x00U, 0x41U, 0xffU };
         int output_fd[2];
@@ -90,6 +91,7 @@ bool test_ui_layout(void) {
             return false;
         }
     }
+#endif
     tuicon_renderer_destroy(&cursor_renderer);
     {
         static const uint8_t turkish[] = { 0xc5U, 0x9fU, 0xc4U, 0xb1U, 0xc4U, 0x9fU };
@@ -347,7 +349,7 @@ bool test_ui_layout(void) {
     if (tuicon_ui_input_action(&ui, &event) != ACTION_CLOSE_TAB_REQUEST) return false;
     {
         uint8_t history[8192];
-        size_t visible;
+        int history_row;
         int top_x = ui.layout.terminal.x + 2;
         int top_y = ui.layout.terminal.y + 2;
         memset(history, 'x', sizeof(history));
@@ -377,16 +379,13 @@ bool test_ui_layout(void) {
             tuicon_serial_destroy(&serial);
             return false;
         }
-        visible = (size_t)(ui.layout.terminal.width - 3) *
-                  (size_t)(ui.layout.terminal.height - 3);
-        if (visible > 4096U) visible = 4096U;
-        if (visible >= sizeof(history)) {
-            tuicon_terminal_emulator_destroy(&emulator);
-            tuicon_renderer_destroy(&renderer);
-            tuicon_serial_destroy(&serial);
-            return false;
+        tuicon_terminal_emulator_reset(&emulator);
+        tuicon_terminal_emulator_feed(&emulator, (const uint8_t *)"HISTORY", 7U);
+        for (history_row = 0; history_row < emulator.rows; history_row++) {
+            tuicon_terminal_emulator_feed(&emulator, (const uint8_t *)"\r\nx", 3U);
         }
-        ui.scroll_offset = sizeof(history) - visible;
+        tuicon_terminal_emulator_scroll(&emulator, SIZE_MAX);
+        ui.scroll_offset = emulator.view_offset;
         tuicon_ui_render(
             &ui, &renderer, &serial, &emulator, tabs,
             sizeof(tabs) / sizeof(tabs[0]), 1U);

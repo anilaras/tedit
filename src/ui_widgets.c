@@ -325,7 +325,7 @@ static void tuicon_ui_terminal_view(TuiconRenderer *renderer, const TuiconTermin
     if (rows > emulator->rows) rows = emulator->rows;
     for (y = 0; y < rows; y++) {
         for (x = 0; x < columns; x++) {
-            const TuiconVtCell *cell = tuicon_terminal_emulator_cell(emulator, x, y);
+            const TuiconVtCell *cell = tuicon_terminal_emulator_view_cell(emulator, x, y);
             if (cell != NULL) {
                 uint32_t glyph = cell->glyph;
                 uint8_t attributes = cell->attributes;
@@ -1075,6 +1075,8 @@ TuiconAction tuicon_ui_input_action_for_terminal(TuiconUi *ui, const TuiconTermi
         if (ui->focus == TUICON_FOCUS_STATUS) return ACTION_TOGGLE_LOG_MENU;
     }
     if (ui->focus == TUICON_FOCUS_TERMINAL) {
+        if (event->key == TUICON_KEY_END && ui->scroll_offset > 0U) return ACTION_SCROLL_END;
+        if (event->key == TUICON_KEY_HOME && ui->scroll_offset > 0U) return ACTION_SCROLL_HOME;
         if (event->key == TUICON_KEY_PAGE_UP) return ACTION_SCROLL_UP;
         if (event->key == TUICON_KEY_PAGE_DOWN) return ACTION_SCROLL_DOWN;
         return tuicon_ui_terminal_event(ui, emulator, event);
@@ -1172,7 +1174,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                   ui->focus == TUICON_FOCUS_TERMINAL || ui->hex_open);
     if (ui->hex_open) tuicon_ui_hexdump(renderer, &serial->rx, ui->layout.terminal, ui->scroll_offset);
     else {
-        if (emulator != NULL && ui->scroll_offset == 0U) {
+        if (emulator != NULL) {
             tuicon_ui_terminal_view(
                 renderer, emulator, ui->layout.terminal, ui,
                 &cursor_x, &cursor_y);
@@ -1359,7 +1361,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
                        ui->log_raw ? "Format: raw direction + length + bytes" : "Format: text HEX records",
                        TUICON_COLOR_TEXT, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 6, modal.width - 4,
-                       "File: ./tuicon-capture-tab-<id>.log (0600)", TUICON_COLOR_MUTED, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
+                       "File: ./tuicon-capture-tab-<id>.log", TUICON_COLOR_MUTED, TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_render_button(
             renderer, tuicon_ui_footer_button(modal, 2, 10), "[ Toggle ]");
         tuicon_ui_render_button(
@@ -1375,7 +1377,7 @@ void tuicon_ui_render(TuiconUi *ui, TuiconRenderer *renderer, const TuiconSerial
         TuiconRect modal = tuicon_ui_help_modal(ui);
         tuicon_ui_box(renderer, modal, " Help ", true);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 2, modal.width - 4,
-                       "Terminal: Enter=CR, Backspace=DEL, Delete=CSI 3~, arrows/Home/End=CSI.", TUICON_COLOR_CYAN,
+                       "PgUp/PgDn/wheel: scroll | End: live | Home: oldest (in scrollback).", TUICON_COLOR_CYAN,
                        TUICON_COLOR_PANEL_BG, TUICON_ATTR_NONE);
         tuicon_ui_text(renderer, modal.x + 2, modal.y + 4, modal.width - 4,
                        "F2 Ports | F3 Settings | F4 HEX | F5 refresh (Ports) | F6 Log | F7 name | F8/F9 tabs",

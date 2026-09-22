@@ -20,6 +20,9 @@ typedef struct TuiconSerialConfig {
 } TuiconSerialConfig;
 typedef struct TuiconSerial {
     int fd;
+#ifdef _WIN32
+    void *platform;
+#endif
     char path[TUICON_SERIAL_PATH_CAPACITY];
     TuiconSerialConfig config;
     TuiconBuffer rx;

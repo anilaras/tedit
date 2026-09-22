@@ -37,7 +37,7 @@ const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void) {
             marker, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
         if (fd >= 0) {
             const uint8_t loaded = (uint8_t)'1';
-            (void)write(fd, &loaded, 1U);
+            if (write(fd, &loaded, 1U) != 1) { (void)close(fd); return NULL; }
             (void)close(fd);
         }
     }

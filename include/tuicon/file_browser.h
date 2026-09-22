@@ -52,7 +52,7 @@ typedef enum TuiconFileBrowserResult {
 typedef struct TuiconFileBrowserEntry {
     char *name;
     size_t name_length;
-    off_t size;
+    int64_t size;
     TuiconFileBrowserEntryKind kind;
     bool is_symlink;
 } TuiconFileBrowserEntry;

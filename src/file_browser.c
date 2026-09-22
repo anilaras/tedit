@@ -127,7 +127,9 @@ static bool tuicon_file_browser_read_directory(
     size_t count = 0U, capacity = 0U, name_bytes = 0U;
     DIR *stream;
     struct dirent *entry;
+#ifndef _WIN32
     int directory_fd;
+#endif
     bool failed = false;
     *entries_out = NULL;
     *count_out = 0U;
@@ -138,6 +140,7 @@ static bool tuicon_file_browser_read_directory(
                                   "Cannot open directory");
         return false;
     }
+#ifndef _WIN32
     directory_fd = dirfd(stream);
     if (directory_fd < 0) {
         tuicon_file_browser_error(error, error_capacity,
@@ -145,6 +148,7 @@ static bool tuicon_file_browser_read_directory(
         (void)closedir(stream);
         return false;
     }
+#endif
     errno = 0;
     while ((entry = readdir(stream)) != NULL) {
         struct stat target_status;
@@ -166,12 +170,24 @@ static bool tuicon_file_browser_read_directory(
             errno = 0;
             continue;
         }
+#ifdef _WIN32
+        char child_path[TUICON_FILE_PATH_CAPACITY];
+        if (!tuicon_file_browser_join(directory, entry->d_name, child_path)) {
+            *truncated = true; errno = 0; continue;
+        }
+        if (lstat(child_path, &link_status) == 0) {
+#else
         if (fstatat(directory_fd, entry->d_name, &link_status,
                     AT_SYMLINK_NOFOLLOW) == 0) {
+#endif
             is_symlink = S_ISLNK(link_status.st_mode);
             if (is_symlink) {
+#ifdef _WIN32
+                if (stat(child_path, &target_status) == 0) {
+#else
                 if (fstatat(directory_fd, entry->d_name,
                             &target_status, 0) == 0) {
+#endif
                     status = &target_status;
                 } else {
                     status = &link_status;
@@ -276,7 +292,9 @@ static bool tuicon_file_browser_initial_location(
     char filename[TUICON_FILE_PATH_CAPACITY],
     char *error, size_t error_capacity) {
     char absolute[TUICON_FILE_PATH_CAPACITY];
+#ifndef _WIN32
     char current[TUICON_FILE_PATH_CAPACITY];
+#endif
     char *separator;
     struct stat status;
     int result;
@@ -289,6 +307,9 @@ static bool tuicon_file_browser_initial_location(
         }
         return true;
     }
+#ifdef _WIN32
+    result = tuicon_win_fullpath(initial_path, absolute, sizeof(absolute)) != NULL ? 0 : -1;
+#else
     if (initial_path[0] == '/') {
         result = snprintf(absolute, sizeof(absolute), "%s", initial_path);
     } else {
@@ -301,6 +322,7 @@ static bool tuicon_file_browser_initial_location(
                           strcmp(current, "/") == 0 ? "/%s" : "%s/%s",
                           current, initial_path);
     }
+#endif
     if (result < 0 || (size_t)result >= sizeof(absolute)) {
         if (error != NULL && error_capacity > 0U) {
             (void)snprintf(error, error_capacity,
@@ -332,8 +354,12 @@ static bool tuicon_file_browser_initial_location(
         return false;
     }
     memcpy(filename, separator + 1, strlen(separator + 1) + 1U);
-    if (separator == absolute) {
-        absolute[1] = '\0';
+    if (separator == absolute
+#ifdef _WIN32
+        || (separator == absolute + 2 && absolute[1] == ':')
+#endif
+    ) {
+        separator[1] = '\0';
     } else {
         *separator = '\0';
     }
@@ -400,7 +426,11 @@ bool tuicon_file_browser_parent(TuiconFileBrowser *browser,
     char previous_name[TUICON_FILE_PATH_CAPACITY];
     const char *base;
     if (browser == NULL || browser->directory[0] == '\0') return false;
-    if (strcmp(browser->directory, "/") == 0) {
+    if (strcmp(browser->directory, "/") == 0
+#ifdef _WIN32
+        || (strlen(browser->directory) == 3U && browser->directory[1] == ':')
+#endif
+    ) {
         (void)snprintf(browser->status, sizeof(browser->status),
                        "Already at the filesystem root.");
         return true;
