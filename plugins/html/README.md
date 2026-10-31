@@ -1,4 +1,4 @@
-# TUICON web syntax plugins
+# TEDIT web syntax plugins
 
 The shared web lexer builds HTML, JavaScript, CSS, PHP, and Twig native ABI v1
 plugins. The HTML plugin highlights:
@@ -26,22 +26,22 @@ make plugins
 Load the HTML plugin explicitly:
 
 ```sh
-./build/debug/tuicon \
-  --syntax-plugin "$PWD/build/plugins/tuicon-html-syntax.so" \
+./build/debug/tedit \
+  --syntax-plugin "$PWD/build/plugins/tedit-html-syntax.so" \
   index.html
 ```
 
-TUICON asks for approval before loading a native plugin because a shared
-object executes code inside the TUICON process. Choose
+TEDIT asks for approval before loading a native plugin because a shared
+object executes code inside the TEDIT process. Choose
 `Always trust + auto-load exact file` once to use that plugin automatically on
-future TUICON starts. `Trust Once` applies only to the current process.
+future TEDIT starts. `Trust Once` applies only to the current process.
 
 Standalone `.js` and `.css` files use the sibling plugins:
 
 ```sh
-./build/debug/tuicon \
-  --syntax-plugin "$PWD/build/plugins/tuicon-javascript-syntax.so" \
-  --syntax-plugin "$PWD/build/plugins/tuicon-css-syntax.so" \
+./build/debug/tedit \
+  --syntax-plugin "$PWD/build/plugins/tedit-javascript-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tedit-css-syntax.so" \
   application.js styles.css
 ```
 
@@ -53,9 +53,9 @@ PHP strings, comments, variables, types, operators, and multiline
 heredoc/nowdoc bodies retain incremental state.
 
 ```sh
-./build/debug/tuicon \
-  --syntax-plugin "$PWD/build/plugins/tuicon-php-syntax.so" \
-  --syntax-plugin "$PWD/build/plugins/tuicon-twig-syntax.so" \
+./build/debug/tedit \
+  --syntax-plugin "$PWD/build/plugins/tedit-php-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tedit-twig-syntax.so" \
   index.php page.html.twig
 ```
 
@@ -63,13 +63,13 @@ Optional installation of all bundled syntax plugins:
 
 ```sh
 make install-plugins PREFIX="$HOME/.local"
-tuicon \
-  --syntax-plugin "$HOME/.local/lib/tuicon/plugins/tuicon-html-syntax.so" \
+tedit \
+  --syntax-plugin "$HOME/.local/lib/tedit/plugins/tedit-html-syntax.so" \
   index.html
 ```
 
 Installation does not enable automatic discovery. The plugin path must remain
 explicit for the first approval, or it can be selected with Editor Settings →
-Load native syntax plugin. After an Always approval, TUICON remembers that
+Load native syntax plugin. After an Always approval, TEDIT remembers that
 exact canonical path and auto-loads it. Rebuilding or replacing the shared
 object changes its identity and requires approval again.

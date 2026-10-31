@@ -1,9 +1,9 @@
 # Architecture
 
-`TuiconApp` owns a bounded array of 32 `TuiconTab` values. A tab has a
-`TuiconTabKind` discriminator and an anonymous union: serial tabs own
-`TuiconSerial` plus `TuiconTerminalEmulator`; text and HEX tabs own
-`TuiconEditor`. Code checks the discriminator before accessing the union.
+`TeditApp` owns a bounded array of 32 `TeditTab` values. A tab has a
+`TeditTabKind` discriminator and an anonymous union: serial tabs own
+`TeditSerial` plus `TeditTerminalEmulator`; text and HEX tabs own
+`TeditEditor`. Code checks the discriminator before accessing the union.
 
 ## Event loop
 
@@ -21,7 +21,7 @@ alternate screen on every controlled exit.
 Input flows through:
 
 ```text
-decoder -> context-specific UI mapping -> TuiconAction -> app mutation
+decoder -> context-specific UI mapping -> TeditAction -> app mutation
 ```
 
 Serial and editor widgets never manipulate each other's state. Shared actions
@@ -51,7 +51,7 @@ history, preserving styles and avoiding partial escape-sequence replay.
 
 ## Documents and files
 
-`TuiconDocument` is a bounded piece table over immutable original and append
+`TeditDocument` is a bounded piece table over immutable original and append
 buffers. Edits store before/after data and state IDs for undo/redo and
 save-point-aware dirty tracking. CRLF split across piece boundaries is counted
 as one line ending.
@@ -60,7 +60,7 @@ Default limits are 512 MiB per document and 64 MiB per undo history. Checked
 arithmetic guards capacities. When accumulated append storage reaches its
 bounded compaction threshold, the table is rebased without changing content.
 
-`TuiconFileInfo` records canonical path, user-visible path, encoding, BOM,
+`TeditFileInfo` records canonical path, user-visible path, encoding, BOM,
 mode, device, inode, size, and nanosecond mtime. Saving encodes into memory,
 writes a same-directory temporary file completely, calls `fsync()`, preserves
 mode, atomically renames, then synchronizes the directory. A changed identity
@@ -99,7 +99,7 @@ closing or switching tabs cannot paste into the wrong document.
 
 ## File browser
 
-`TuiconFileBrowser` is a single application-owned modal overlay. It records the
+`TeditFileBrowser` is a single application-owned modal overlay. It records the
 stable ID of the editor tab and a purpose discriminator: document Open,
 document Save As, declarative syntax definition, or native syntax plugin. The
 selected path therefore returns only to the initiating operation and tab. The

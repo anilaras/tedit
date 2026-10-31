@@ -1,5 +1,5 @@
-#include "tuicon/syntax.h"
-#include "tuicon/syntax_plugin.h"
+#include "tedit/syntax.h"
+#include "tedit/syntax_plugin.h"
 
 #include <fcntl.h>
 #include <stdbool.h>
@@ -11,16 +11,16 @@
 
 bool test_syntax(void);
 
-static bool has_style(const TuiconSyntaxSpan *spans, size_t count, TuiconSyntaxStyle style) {
+static bool has_style(const TeditSyntaxSpan *spans, size_t count, TeditSyntaxStyle style) {
     size_t index;
     for (index = 0U; index < count; index++) if (spans[index].style == style) return true;
     return false;
 }
 
 static bool test_markdown_syntax(void) {
-    TuiconSyntaxDefinition definition;
-    TuiconSyntaxState state = { 0 };
-    TuiconSyntaxSpan spans[64];
+    TeditSyntaxDefinition definition;
+    TeditSyntaxState state = { 0 };
+    TeditSyntaxSpan spans[64];
     static const uint8_t heading[] = "## Device **notes**";
     static const uint8_t inline_text[] =
         "- [x] Read [docs](https://example.test), `code` &amp; *carefully* **safely**";
@@ -31,81 +31,81 @@ static bool test_markdown_syntax(void) {
     static const uint8_t fence_short[] = "``";
     static const uint8_t fence_close[] = "```";
     size_t count;
-    if (!tuicon_syntax_detect("/tmp/README.md", NULL, 0U, &definition) ||
-        definition.flavor != TUICON_SYNTAX_MARKDOWN ||
+    if (!tedit_syntax_detect("/tmp/README.md", NULL, 0U, &definition) ||
+        definition.flavor != TEDIT_SYNTAX_MARKDOWN ||
         strcmp(definition.id, "markdown") != 0 ||
-        !tuicon_syntax_definition_matches(
+        !tedit_syntax_definition_matches(
             &definition, "/tmp/notes.markdown", NULL, 0U) ||
-        tuicon_syntax_definition_matches(
+        tedit_syntax_definition_matches(
             &definition, "/tmp/notes.md.c", NULL, 0U)) {
         return false;
     }
-    count = tuicon_syntax_tokenize(
+    count = tedit_syntax_tokenize(
         &definition, heading, sizeof(heading) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_PREPROCESSOR) ||
-        !has_style(spans, count, TUICON_SYNTAX_KEYWORD) ||
-        !has_style(spans, count, TUICON_SYNTAX_TYPE)) return false;
-    count = tuicon_syntax_tokenize(
+    if (!has_style(spans, count, TEDIT_SYNTAX_PREPROCESSOR) ||
+        !has_style(spans, count, TEDIT_SYNTAX_KEYWORD) ||
+        !has_style(spans, count, TEDIT_SYNTAX_TYPE)) return false;
+    count = tedit_syntax_tokenize(
         &definition, inline_text, sizeof(inline_text) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_OPERATOR) ||
-        !has_style(spans, count, TUICON_SYNTAX_BUILTIN) ||
-        !has_style(spans, count, TUICON_SYNTAX_STRING) ||
-        !has_style(spans, count, TUICON_SYNTAX_KEYWORD) ||
-        !has_style(spans, count, TUICON_SYNTAX_TYPE)) return false;
-    count = tuicon_syntax_tokenize(
+    if (!has_style(spans, count, TEDIT_SYNTAX_OPERATOR) ||
+        !has_style(spans, count, TEDIT_SYNTAX_BUILTIN) ||
+        !has_style(spans, count, TEDIT_SYNTAX_STRING) ||
+        !has_style(spans, count, TEDIT_SYNTAX_KEYWORD) ||
+        !has_style(spans, count, TEDIT_SYNTAX_TYPE)) return false;
+    count = tedit_syntax_tokenize(
         &definition, comment_start, sizeof(comment_start) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_COMMENT) ||
+    if (!has_style(spans, count, TEDIT_SYNTAX_COMMENT) ||
         !state.in_block_comment) return false;
-    count = tuicon_syntax_tokenize(
+    count = tedit_syntax_tokenize(
         &definition, comment_end, sizeof(comment_end) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_COMMENT) ||
+    if (!has_style(spans, count, TEDIT_SYNTAX_COMMENT) ||
         state.in_block_comment) return false;
-    count = tuicon_syntax_tokenize(
+    count = tedit_syntax_tokenize(
         &definition, fence_open, sizeof(fence_open) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_PREPROCESSOR) ||
+    if (!has_style(spans, count, TEDIT_SYNTAX_PREPROCESSOR) ||
         !state.in_markdown_fence || state.markdown_fence_char != (uint8_t)'`' ||
         state.markdown_fence_length != 3U) return false;
-    count = tuicon_syntax_tokenize(
+    count = tedit_syntax_tokenize(
         &definition, fence_body, sizeof(fence_body) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_STRING) ||
+    if (!has_style(spans, count, TEDIT_SYNTAX_STRING) ||
         !state.in_markdown_fence) return false;
-    (void)tuicon_syntax_tokenize(
+    (void)tedit_syntax_tokenize(
         &definition, fence_short, sizeof(fence_short) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
     if (!state.in_markdown_fence) return false;
-    count = tuicon_syntax_tokenize(
+    count = tedit_syntax_tokenize(
         &definition, fence_close, sizeof(fence_close) - 1U, &state,
         spans, sizeof(spans) / sizeof(spans[0]));
-    return has_style(spans, count, TUICON_SYNTAX_PREPROCESSOR) &&
+    return has_style(spans, count, TEDIT_SYNTAX_PREPROCESSOR) &&
            !state.in_markdown_fence;
 }
 
 static bool fake_plugin_tokenize(const uint8_t *line, size_t length, uint64_t *state,
-                                 TuiconSyntaxSpan *spans, size_t span_capacity,
+                                 TeditSyntaxSpan *spans, size_t span_capacity,
                                  size_t *span_count) {
     (void)line; (void)state;
     if (span_capacity == 0U) return false;
-    spans[0] = (TuiconSyntaxSpan){
-        .start = 0U, .length = length, .style = TUICON_SYNTAX_KEYWORD
+    spans[0] = (TeditSyntaxSpan){
+        .start = 0U, .length = length, .style = TEDIT_SYNTAX_KEYWORD
     };
     *span_count = 1U;
     return true;
 }
 
 bool test_syntax(void) {
-    TuiconSyntaxDefinition definition, loaded;
-    TuiconSyntaxState state = { 0 };
-    TuiconSyntaxSpan spans[64];
+    TeditSyntaxDefinition definition, loaded;
+    TeditSyntaxState state = { 0 };
+    TeditSyntaxSpan spans[64];
     static const uint8_t c_line[] = "int main(void) { /* comment";
     static const uint8_t c_next[] = "continued */ return 42; }";
     static const uint8_t py_line[] = "def hello(name): # greeting";
-    char path[] = "/tmp/tuicon-syntax-XXXXXX";
+    char path[] = "/tmp/tedit-syntax-XXXXXX";
     static const char config[] =
         "[syntax]\n"
         "id = rust\n"
@@ -123,8 +123,8 @@ bool test_syntax(void) {
     size_t count;
     uint32_t random = 0x51a7c0deU;
     int fd;
-    TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+    TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "fake",
         .name = "Fake",
@@ -134,47 +134,47 @@ bool test_syntax(void) {
         .max_line_bytes = 4096U,
         .tokenize_line = fake_plugin_tokenize
     };
-    if (!tuicon_syntax_plugin_validate_descriptor(&descriptor, error, sizeof(error))) {
+    if (!tedit_syntax_plugin_validate_descriptor(&descriptor, error, sizeof(error))) {
         return false;
     }
     descriptor.abi_version++;
-    if (tuicon_syntax_plugin_validate_descriptor(&descriptor, error, sizeof(error))) {
+    if (tedit_syntax_plugin_validate_descriptor(&descriptor, error, sizeof(error))) {
         return false;
     }
-#if TUICON_HAVE_DLOPEN
+#if TEDIT_HAVE_DLOPEN
     {
-        TuiconSyntaxPlugin plugin;
+        TeditSyntaxPlugin plugin;
         uint64_t plugin_state = 0U;
         size_t plugin_count = 0U;
         memset(&plugin, 0, sizeof(plugin));
-        if (!tuicon_syntax_plugin_load("build/test-fake-syntax.so", &plugin,
+        if (!tedit_syntax_plugin_load("build/test-fake-syntax.so", &plugin,
                                        error, sizeof(error)) ||
-            !tuicon_syntax_plugin_matches(&plugin, "/tmp/example.fakesyn",
+            !tedit_syntax_plugin_matches(&plugin, "/tmp/example.fakesyn",
                                           NULL, 0U) ||
-            !tuicon_syntax_plugin_tokenize(
+            !tedit_syntax_plugin_tokenize(
                 &plugin, c_line, sizeof(c_line) - 1U, &plugin_state,
                 spans, sizeof(spans) / sizeof(spans[0]), &plugin_count) ||
             plugin_count != 1U || plugin_state != 1U ||
-            spans[0].style != TUICON_SYNTAX_KEYWORD) {
-            tuicon_syntax_plugin_unload(&plugin); return false;
+            spans[0].style != TEDIT_SYNTAX_KEYWORD) {
+            tedit_syntax_plugin_unload(&plugin); return false;
         }
-        tuicon_syntax_plugin_unload(&plugin);
+        tedit_syntax_plugin_unload(&plugin);
     }
 #endif
-    tuicon_syntax_builtin_c(&definition);
-    count = tuicon_syntax_tokenize(&definition, c_line, sizeof(c_line) - 1U,
+    tedit_syntax_builtin_c(&definition);
+    count = tedit_syntax_tokenize(&definition, c_line, sizeof(c_line) - 1U,
                                    &state, spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_TYPE) ||
-        !has_style(spans, count, TUICON_SYNTAX_COMMENT) || !state.in_block_comment) return false;
-    count = tuicon_syntax_tokenize(&definition, c_next, sizeof(c_next) - 1U,
+    if (!has_style(spans, count, TEDIT_SYNTAX_TYPE) ||
+        !has_style(spans, count, TEDIT_SYNTAX_COMMENT) || !state.in_block_comment) return false;
+    count = tedit_syntax_tokenize(&definition, c_next, sizeof(c_next) - 1U,
                                    &state, spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_COMMENT) ||
-        !has_style(spans, count, TUICON_SYNTAX_KEYWORD) || state.in_block_comment) return false;
-    tuicon_syntax_builtin_python(&definition); memset(&state, 0, sizeof(state));
-    count = tuicon_syntax_tokenize(&definition, py_line, sizeof(py_line) - 1U,
+    if (!has_style(spans, count, TEDIT_SYNTAX_COMMENT) ||
+        !has_style(spans, count, TEDIT_SYNTAX_KEYWORD) || state.in_block_comment) return false;
+    tedit_syntax_builtin_python(&definition); memset(&state, 0, sizeof(state));
+    count = tedit_syntax_tokenize(&definition, py_line, sizeof(py_line) - 1U,
                                    &state, spans, sizeof(spans) / sizeof(spans[0]));
-    if (!has_style(spans, count, TUICON_SYNTAX_KEYWORD) ||
-        !has_style(spans, count, TUICON_SYNTAX_COMMENT)) return false;
+    if (!has_style(spans, count, TEDIT_SYNTAX_KEYWORD) ||
+        !has_style(spans, count, TEDIT_SYNTAX_COMMENT)) return false;
     if (!test_markdown_syntax()) return false;
     fd = mkstemp(path);
     if (fd < 0 || write(fd, config, sizeof(config) - 1U) != (ssize_t)(sizeof(config) - 1U) ||
@@ -182,10 +182,10 @@ bool test_syntax(void) {
         if (fd >= 0) (void)close(fd);
         (void)unlink(path); return false;
     }
-    if (!tuicon_syntax_definition_load(path, &loaded, error, sizeof(error)) ||
+    if (!tedit_syntax_definition_load(path, &loaded, error, sizeof(error)) ||
         strcmp(loaded.id, "rust") != 0 ||
-        !tuicon_syntax_definition_matches(&loaded, "/tmp/example.rs", NULL, 0U) ||
-        tuicon_syntax_definition_matches(&loaded, "/tmp/example.c", NULL, 0U)) {
+        !tedit_syntax_definition_matches(&loaded, "/tmp/example.rs", NULL, 0U) ||
+        tedit_syntax_definition_matches(&loaded, "/tmp/example.c", NULL, 0U)) {
         (void)unlink(path); return false;
     }
     {
@@ -198,7 +198,7 @@ bool test_syntax(void) {
                 random = random * 1664525U + 1013904223U;
                 malformed[index] = (uint8_t)(random >> 24U);
             }
-            (void)tuicon_syntax_definition_parse(
+            (void)tedit_syntax_definition_parse(
                 malformed, (size_t)(random % (uint32_t)sizeof(malformed)),
                 &loaded, error, sizeof(error));
         }

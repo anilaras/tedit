@@ -1,6 +1,6 @@
 # Native Windows
 
-TUICON targets Windows 10/11 consoles with VT output, including Windows
+TEDIT targets Windows 10/11 consoles with VT output, including Windows
 Terminal. The executable is an ISO C17 program built by MinGW-w64 GCC. It
 uses Windows system APIs and system DLLs; it does not load an MSYS/Cygwin
 runtime, start WSL, or require a shell.
@@ -11,20 +11,20 @@ From PowerShell or cmd in the repository:
 
 ```powershell
 .\tools\build-windows.cmd
-.\tuicon.cmd --device COM3 --baud 115200
+.\tedit.cmd --device COM3 --baud 115200
 ```
 
-The output is `build/windows-native/release/tuicon.exe`. The launcher runs
+The output is `build/windows-native/release/tedit.exe`. The launcher runs
 this exact output without changing the caller's current directory or PATH.
 You can copy the EXE elsewhere and invoke it directly.
 
 The build needs a native MinGW-w64 GCC toolchain. The script uses
-`TUICON_CC`, then a compiler on PATH, then
+`TEDIT_CC`, then a compiler on PATH, then
 `C:\msys64\ucrt64\bin\gcc.exe` if available. MSYS2 is one way to obtain a
 compiler, and is only a build-time option. The POSIX/MSYS compiler is rejected.
 
 ```powershell
-$env:TUICON_CC = 'C:\toolchains\mingw64\bin\gcc.exe'
+$env:TEDIT_CC = 'C:\toolchains\mingw64\bin\gcc.exe'
 .\tools\build-windows.cmd -Configuration debug
 .\tools\build-windows.cmd -Configuration test
 ```

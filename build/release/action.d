@@ -1,2 +1,2 @@
-build/release/action.o: src/action.c include/tuicon/action.h
-include/tuicon/action.h:
+build/release/action.o: src/action.c include/tedit/action.h
+include/tedit/action.h:

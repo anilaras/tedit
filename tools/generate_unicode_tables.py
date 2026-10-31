@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generate TUICON's bounded Unicode lookup tables from an installed UCD.
+"""Generate TEDIT's bounded Unicode lookup tables from an installed UCD.
 
-The generated header is committed, so building TUICON does not require Python
+The generated header is committed, so building TEDIT does not require Python
 or an installed Unicode Character Database.
 """
 
@@ -40,7 +40,7 @@ def merged(ranges: Iterable[tuple[int, int]]) -> list[tuple[int, int]]:
 
 def emit_ranges(name: str, ranges: Iterable[tuple[int, int]]) -> str:
     values = merged(ranges)
-    lines = [f"static const TuiconUnicodeRange {name}[] = {{"]
+    lines = [f"static const TeditUnicodeRange {name}[] = {{"]
     lines.extend(f"    {{ 0x{start:06x}U, 0x{end:06x}U }}," for start, end in values)
     lines.append("};")
     return "\n".join(lines)
@@ -64,7 +64,7 @@ def emit_properties(
             combined[-1] = (combined[-1][0], end, property_name)
         else:
             combined.append((start, end, property_name))
-    lines = [f"static const TuiconUnicodePropertyRange {name}[] = {{"]
+    lines = [f"static const TeditUnicodePropertyRange {name}[] = {{"]
     lines.extend(
         f"    {{ 0x{start:06x}U, 0x{end:06x}U, {property_name} }},"
         for start, end, property_name in combined
@@ -93,24 +93,24 @@ def main() -> None:
     version = version_from(grapheme_path, r"GraphemeBreakProperty-([0-9.]+)\.txt")
 
     grapheme_mapping = {
-        "CR": "TUICON_GCB_CR",
-        "LF": "TUICON_GCB_LF",
-        "Control": "TUICON_GCB_CONTROL",
-        "Extend": "TUICON_GCB_EXTEND",
-        "ZWJ": "TUICON_GCB_ZWJ",
-        "Regional_Indicator": "TUICON_GCB_REGIONAL_INDICATOR",
-        "Prepend": "TUICON_GCB_PREPEND",
-        "SpacingMark": "TUICON_GCB_SPACING_MARK",
-        "L": "TUICON_GCB_L",
-        "V": "TUICON_GCB_V",
-        "T": "TUICON_GCB_T",
-        "LV": "TUICON_GCB_LV",
-        "LVT": "TUICON_GCB_LVT",
+        "CR": "TEDIT_GCB_CR",
+        "LF": "TEDIT_GCB_LF",
+        "Control": "TEDIT_GCB_CONTROL",
+        "Extend": "TEDIT_GCB_EXTEND",
+        "ZWJ": "TEDIT_GCB_ZWJ",
+        "Regional_Indicator": "TEDIT_GCB_REGIONAL_INDICATOR",
+        "Prepend": "TEDIT_GCB_PREPEND",
+        "SpacingMark": "TEDIT_GCB_SPACING_MARK",
+        "L": "TEDIT_GCB_L",
+        "V": "TEDIT_GCB_V",
+        "T": "TEDIT_GCB_T",
+        "LV": "TEDIT_GCB_LV",
+        "LVT": "TEDIT_GCB_LVT",
     }
     incb_mapping = {
-        "InCB; Linker": "TUICON_INCB_LINKER",
-        "InCB; Consonant": "TUICON_INCB_CONSONANT",
-        "InCB; Extend": "TUICON_INCB_EXTEND",
+        "InCB; Linker": "TEDIT_INCB_LINKER",
+        "InCB; Consonant": "TEDIT_INCB_CONSONANT",
+        "InCB; Extend": "TEDIT_INCB_EXTEND",
     }
 
     width_ranges = [
@@ -139,19 +139,19 @@ def main() -> None:
  * Do not edit manually. Unicode data is used under the Unicode data license:
  * https://www.unicode.org/license.txt
  */
-#define TUICON_GENERATED_UNICODE_VERSION "{version}"
+#define TEDIT_GENERATED_UNICODE_VERSION "{version}"
 
-{emit_properties("tuicon_unicode_grapheme_ranges", parse_ranges(grapheme_path), grapheme_mapping)}
+{emit_properties("tedit_unicode_grapheme_ranges", parse_ranges(grapheme_path), grapheme_mapping)}
 
-{emit_properties("tuicon_unicode_incb_ranges", parse_ranges(derived_path), incb_mapping)}
+{emit_properties("tedit_unicode_incb_ranges", parse_ranges(derived_path), incb_mapping)}
 
-{emit_ranges("tuicon_unicode_wide_ranges", width_ranges)}
+{emit_ranges("tedit_unicode_wide_ranges", width_ranges)}
 
-{emit_ranges("tuicon_unicode_emoji_presentation_ranges", emoji_presentation)}
+{emit_ranges("tedit_unicode_emoji_presentation_ranges", emoji_presentation)}
 
-{emit_ranges("tuicon_unicode_extended_pictographic_ranges", extended_pictographic)}
+{emit_ranges("tedit_unicode_extended_pictographic_ranges", extended_pictographic)}
 
-{emit_ranges("tuicon_unicode_xid_continue_ranges", xid_continue)}
+{emit_ranges("tedit_unicode_xid_continue_ranges", xid_continue)}
 """
     arguments.output.write_text(output, encoding="utf-8")
 

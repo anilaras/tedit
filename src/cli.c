@@ -1,15 +1,15 @@
-#include "tuicon/app.h"
+#include "tedit/app.h"
 
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 
-static void tuicon_cli_error(char *error, size_t capacity, const char *message) {
+static void tedit_cli_error(char *error, size_t capacity, const char *message) {
     if (error != NULL && capacity > 0U) (void)snprintf(error, capacity, "%s", message);
 }
 
-static bool tuicon_cli_unsigned(const char *text, unsigned *value) {
+static bool tedit_cli_unsigned(const char *text, unsigned *value) {
     unsigned result = 0U;
     size_t index;
     if (text == NULL || value == NULL || text[0] == '\0') return false;
@@ -24,7 +24,7 @@ static bool tuicon_cli_unsigned(const char *text, unsigned *value) {
     return true;
 }
 
-static bool tuicon_cli_boolean(const char *text, bool *value) {
+static bool tedit_cli_boolean(const char *text, bool *value) {
     if (text == NULL || value == NULL) return false;
     if (strcmp(text, "on") == 0 || strcmp(text, "true") == 0 || strcmp(text, "1") == 0) {
         *value = true; return true;
@@ -35,17 +35,17 @@ static bool tuicon_cli_boolean(const char *text, bool *value) {
     return false;
 }
 
-static bool tuicon_cli_value(int argc, const char *const argv[], int *index, const char **value,
+static bool tedit_cli_value(int argc, const char *const argv[], int *index, const char **value,
                              char *error, size_t error_capacity) {
     if (index == NULL || value == NULL || *index + 1 >= argc) {
-        tuicon_cli_error(error, error_capacity, "Option requires a value.");
+        tedit_cli_error(error, error_capacity, "Option requires a value.");
         return false;
     }
     *value = argv[++*index];
     return true;
 }
 
-static bool tuicon_cli_copy(char *destination, size_t capacity, const char *source) {
+static bool tedit_cli_copy(char *destination, size_t capacity, const char *source) {
     size_t length;
     if (destination == NULL || source == NULL || source[0] == '\0') return false;
     length = strlen(source);
@@ -54,65 +54,65 @@ static bool tuicon_cli_copy(char *destination, size_t capacity, const char *sour
     return true;
 }
 
-static bool tuicon_cli_add_startup(TuiconAppOptions *options, TuiconStartupKind kind,
+static bool tedit_cli_add_startup(TeditAppOptions *options, TeditStartupKind kind,
                                    const char *value, char *error, size_t error_capacity) {
-    TuiconStartupItem *item;
-    if (options->startup_count >= TUICON_STARTUP_PATH_CAPACITY) {
-        tuicon_cli_error(error, error_capacity, "At most 32 startup tabs may be specified.");
+    TeditStartupItem *item;
+    if (options->startup_count >= TEDIT_STARTUP_PATH_CAPACITY) {
+        tedit_cli_error(error, error_capacity, "At most 32 startup tabs may be specified.");
         return false;
     }
     item = &options->startup[options->startup_count];
-    if (!tuicon_cli_copy(item->value, sizeof(item->value), value)) {
-        tuicon_cli_error(error, error_capacity, "Startup value is empty or too long.");
+    if (!tedit_cli_copy(item->value, sizeof(item->value), value)) {
+        tedit_cli_error(error, error_capacity, "Startup value is empty or too long.");
         return false;
     }
     item->kind = kind; options->startup_count++;
-    if (kind == TUICON_STARTUP_DEVICE) {
-        if (strlen(value) >= TUICON_SERIAL_PATH_CAPACITY) {
+    if (kind == TEDIT_STARTUP_DEVICE) {
+        if (strlen(value) >= TEDIT_SERIAL_PATH_CAPACITY) {
             options->startup_count--;
-            tuicon_cli_error(error, error_capacity, "Serial device path is too long.");
+            tedit_cli_error(error, error_capacity, "Serial device path is too long.");
             return false;
         }
         if (!options->connect_on_start) {
-            (void)tuicon_cli_copy(options->device, sizeof(options->device), value);
+            (void)tedit_cli_copy(options->device, sizeof(options->device), value);
         }
         options->connect_on_start = true;
     }
     return true;
 }
 
-static bool tuicon_cli_add_plugin_path(char paths[][TUICON_FILE_PATH_CAPACITY],
+static bool tedit_cli_add_plugin_path(char paths[][TEDIT_FILE_PATH_CAPACITY],
                                        size_t *count, const char *value,
                                        char *error, size_t error_capacity) {
-    if (*count >= TUICON_PLUGIN_PATH_CAPACITY) {
-        tuicon_cli_error(error, error_capacity, "At most 16 syntax paths may be specified.");
+    if (*count >= TEDIT_PLUGIN_PATH_CAPACITY) {
+        tedit_cli_error(error, error_capacity, "At most 16 syntax paths may be specified.");
         return false;
     }
-    if (!tuicon_cli_copy(paths[*count], TUICON_FILE_PATH_CAPACITY, value)) {
-        tuicon_cli_error(error, error_capacity, "Syntax path is empty or too long.");
+    if (!tedit_cli_copy(paths[*count], TEDIT_FILE_PATH_CAPACITY, value)) {
+        tedit_cli_error(error, error_capacity, "Syntax path is empty or too long.");
         return false;
     }
     (*count)++;
     return true;
 }
 
-static TuiconStartupKind tuicon_cli_classify_operand(const char *argument) {
+static TeditStartupKind tedit_cli_classify_operand(const char *argument) {
     struct stat status;
-    if (strncmp(argument, "/dev/tty", 8U) == 0 || tuicon_file_is_tty_device(argument)) {
-        return TUICON_STARTUP_DEVICE;
+    if (strncmp(argument, "/dev/tty", 8U) == 0 || tedit_file_is_tty_device(argument)) {
+        return TEDIT_STARTUP_DEVICE;
     }
-    if (stat(argument, &status) == 0 && S_ISREG(status.st_mode)) return TUICON_STARTUP_FILE;
-    if (tuicon_file_is_path_like(argument)) return TUICON_STARTUP_FILE;
-    return TUICON_STARTUP_TEXT;
+    if (stat(argument, &status) == 0 && S_ISREG(status.st_mode)) return TEDIT_STARTUP_FILE;
+    if (tedit_file_is_path_like(argument)) return TEDIT_STARTUP_FILE;
+    return TEDIT_STARTUP_TEXT;
 }
 
-static bool tuicon_cli_append_literal(char literal[TUICON_FILE_PATH_CAPACITY],
+static bool tedit_cli_append_literal(char literal[TEDIT_FILE_PATH_CAPACITY],
                                       size_t *literal_length, const char *argument,
                                       char *error, size_t error_capacity) {
     size_t length = strlen(argument), separator = *literal_length > 0U ? 1U : 0U;
-    if (*literal_length > TUICON_FILE_PATH_CAPACITY - 1U ||
-        separator + length > TUICON_FILE_PATH_CAPACITY - 1U - *literal_length) {
-        tuicon_cli_error(error, error_capacity, "Direct text exceeds the 4095-byte CLI limit.");
+    if (*literal_length > TEDIT_FILE_PATH_CAPACITY - 1U ||
+        separator + length > TEDIT_FILE_PATH_CAPACITY - 1U - *literal_length) {
+        tedit_cli_error(error, error_capacity, "Direct text exceeds the 4095-byte CLI limit.");
         return false;
     }
     if (separator != 0U) literal[(*literal_length)++] = ' ';
@@ -121,19 +121,19 @@ static bool tuicon_cli_append_literal(char literal[TUICON_FILE_PATH_CAPACITY],
     return true;
 }
 
-bool tuicon_app_parse_options(int argc, const char *const argv[], TuiconAppOptions *options,
+bool tedit_app_parse_options(int argc, const char *const argv[], TeditAppOptions *options,
                               char *error, size_t error_capacity) {
-    char literal[TUICON_FILE_PATH_CAPACITY] = { 0 };
+    char literal[TEDIT_FILE_PATH_CAPACITY] = { 0 };
     size_t literal_length = 0U;
     bool positional_only = false;
     int index;
     if (options == NULL || argc < 1 || argv == NULL) {
-        tuicon_cli_error(error, error_capacity, "Invalid command line.");
+        tedit_cli_error(error, error_capacity, "Invalid command line.");
         return false;
     }
     memset(options, 0, sizeof(*options));
-    tuicon_serial_config_default(&options->serial_config);
-    options->cursor_style = TUICON_CURSOR_BLOCK;
+    tedit_serial_config_default(&options->serial_config);
+    options->cursor_style = TEDIT_CURSOR_BLOCK;
     (void)snprintf(options->encoding, sizeof(options->encoding), "auto");
     for (index = 1; index < argc; index++) {
         const char *argument = argv[index];
@@ -147,99 +147,99 @@ bool tuicon_app_parse_options(int argc, const char *const argv[], TuiconAppOptio
             options->show_version = true; continue;
         }
         if (!positional_only && (strcmp(argument, "-d") == 0 || strcmp(argument, "--device") == 0)) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_add_startup(options, TUICON_STARTUP_DEVICE, value, error, error_capacity)) {
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_add_startup(options, TEDIT_STARTUP_DEVICE, value, error, error_capacity)) {
                 return false;
             }
             continue;
         }
         if (!positional_only && strcmp(argument, "--file") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_add_startup(options, TUICON_STARTUP_FILE, value, error, error_capacity)) {
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_add_startup(options, TEDIT_STARTUP_FILE, value, error, error_capacity)) {
                 return false;
             }
             continue;
         }
         if (!positional_only && strcmp(argument, "--text") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_add_startup(options, TUICON_STARTUP_TEXT, value, error, error_capacity)) {
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_add_startup(options, TEDIT_STARTUP_TEXT, value, error, error_capacity)) {
                 return false;
             }
             continue;
         }
         if (!positional_only && strcmp(argument, "--encoding") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_copy(options->encoding, sizeof(options->encoding), value)) {
-                tuicon_cli_error(error, error_capacity, "Encoding name is empty or too long.");
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_copy(options->encoding, sizeof(options->encoding), value)) {
+                tedit_cli_error(error, error_capacity, "Encoding name is empty or too long.");
                 return false;
             }
             continue;
         }
         if (!positional_only && strcmp(argument, "--syntax-definition") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_add_plugin_path(options->syntax_definitions,
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_add_plugin_path(options->syntax_definitions,
                                             &options->syntax_definition_count, value,
                                             error, error_capacity)) return false;
             continue;
         }
         if (!positional_only && strcmp(argument, "--syntax-plugin") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_add_plugin_path(options->syntax_plugins,
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_add_plugin_path(options->syntax_plugins,
                                             &options->syntax_plugin_count, value,
                                             error, error_capacity)) return false;
             continue;
         }
         if (!positional_only && (strcmp(argument, "-b") == 0 || strcmp(argument, "--baud") == 0)) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_unsigned(value, &number)) {
-                tuicon_cli_error(error, error_capacity, "Baud rate must be an unsigned decimal number.");
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_unsigned(value, &number)) {
+                tedit_cli_error(error, error_capacity, "Baud rate must be an unsigned decimal number.");
                 return false;
             }
             options->serial_config.baud_rate = number; continue;
         }
         if (!positional_only && strcmp(argument, "--data-bits") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_unsigned(value, &number) || number < 5U || number > 8U) {
-                tuicon_cli_error(error, error_capacity, "Data bits must be 5, 6, 7, or 8.");
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_unsigned(value, &number) || number < 5U || number > 8U) {
+                tedit_cli_error(error, error_capacity, "Data bits must be 5, 6, 7, or 8.");
                 return false;
             }
             options->serial_config.data_bits = number; continue;
         }
         if (!positional_only && strcmp(argument, "--stop-bits") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_unsigned(value, &number) || (number != 1U && number != 2U)) {
-                tuicon_cli_error(error, error_capacity, "Stop bits must be 1 or 2.");
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_unsigned(value, &number) || (number != 1U && number != 2U)) {
+                tedit_cli_error(error, error_capacity, "Stop bits must be 1 or 2.");
                 return false;
             }
             options->serial_config.stop_bits = number; continue;
         }
         if (!positional_only && strcmp(argument, "--parity") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity)) return false;
-            if (strcmp(value, "none") == 0) options->serial_config.parity = TUICON_PARITY_NONE;
-            else if (strcmp(value, "even") == 0) options->serial_config.parity = TUICON_PARITY_EVEN;
-            else if (strcmp(value, "odd") == 0) options->serial_config.parity = TUICON_PARITY_ODD;
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity)) return false;
+            if (strcmp(value, "none") == 0) options->serial_config.parity = TEDIT_PARITY_NONE;
+            else if (strcmp(value, "even") == 0) options->serial_config.parity = TEDIT_PARITY_EVEN;
+            else if (strcmp(value, "odd") == 0) options->serial_config.parity = TEDIT_PARITY_ODD;
             else {
-                tuicon_cli_error(error, error_capacity, "Parity must be none, even, or odd.");
+                tedit_cli_error(error, error_capacity, "Parity must be none, even, or odd.");
                 return false;
             }
             continue;
         }
         if (!positional_only && strcmp(argument, "--flow") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity)) return false;
-            if (strcmp(value, "none") == 0) options->serial_config.flow_control = TUICON_FLOW_NONE;
-            else if (strcmp(value, "software") == 0) options->serial_config.flow_control = TUICON_FLOW_SOFTWARE;
-            else if (strcmp(value, "hardware") == 0) options->serial_config.flow_control = TUICON_FLOW_HARDWARE;
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity)) return false;
+            if (strcmp(value, "none") == 0) options->serial_config.flow_control = TEDIT_FLOW_NONE;
+            else if (strcmp(value, "software") == 0) options->serial_config.flow_control = TEDIT_FLOW_SOFTWARE;
+            else if (strcmp(value, "hardware") == 0) options->serial_config.flow_control = TEDIT_FLOW_HARDWARE;
             else {
-                tuicon_cli_error(error, error_capacity, "Flow control must be none, software, or hardware.");
+                tedit_cli_error(error, error_capacity, "Flow control must be none, software, or hardware.");
                 return false;
             }
             continue;
         }
         if (!positional_only && (strcmp(argument, "--dtr") == 0 || strcmp(argument, "--rts") == 0)) {
             bool enabled;
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity) ||
-                !tuicon_cli_boolean(value, &enabled)) {
-                tuicon_cli_error(error, error_capacity, "DTR and RTS values must be on or off.");
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity) ||
+                !tedit_cli_boolean(value, &enabled)) {
+                tedit_cli_error(error, error_capacity, "DTR and RTS values must be on or off.");
                 return false;
             }
             if (strcmp(argument, "--dtr") == 0) options->serial_config.dtr = enabled;
@@ -247,20 +247,20 @@ bool tuicon_app_parse_options(int argc, const char *const argv[], TuiconAppOptio
             continue;
         }
         if (!positional_only && strcmp(argument, "--cursor") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error, error_capacity)) return false;
-            if (strcmp(value, "block") == 0) options->cursor_style = TUICON_CURSOR_BLOCK;
-            else if (strcmp(value, "underline") == 0) options->cursor_style = TUICON_CURSOR_UNDERLINE;
+            if (!tedit_cli_value(argc, argv, &index, &value, error, error_capacity)) return false;
+            if (strcmp(value, "block") == 0) options->cursor_style = TEDIT_CURSOR_BLOCK;
+            else if (strcmp(value, "underline") == 0) options->cursor_style = TEDIT_CURSOR_UNDERLINE;
             else {
-                tuicon_cli_error(error, error_capacity, "Cursor must be block or underline.");
+                tedit_cli_error(error, error_capacity, "Cursor must be block or underline.");
                 return false;
             }
             continue;
         }
         if (!positional_only && strcmp(argument, "--osc52") == 0) {
-            if (!tuicon_cli_value(argc, argv, &index, &value, error,
+            if (!tedit_cli_value(argc, argv, &index, &value, error,
                                   error_capacity) ||
-                !tuicon_cli_boolean(value, &options->osc52_enabled)) {
-                tuicon_cli_error(error, error_capacity,
+                !tedit_cli_boolean(value, &options->osc52_enabled)) {
+                tedit_cli_error(error, error_capacity,
                                  "OSC52 must be on or off.");
                 return false;
             }
@@ -273,27 +273,27 @@ bool tuicon_app_parse_options(int argc, const char *const argv[], TuiconAppOptio
             return false;
         }
         {
-            TuiconStartupKind kind = tuicon_cli_classify_operand(argument);
-            if (kind == TUICON_STARTUP_TEXT) {
-                if (!tuicon_cli_append_literal(literal, &literal_length, argument,
+            TeditStartupKind kind = tedit_cli_classify_operand(argument);
+            if (kind == TEDIT_STARTUP_TEXT) {
+                if (!tedit_cli_append_literal(literal, &literal_length, argument,
                                                error, error_capacity)) return false;
-            } else if (!tuicon_cli_add_startup(options, kind, argument, error, error_capacity)) {
+            } else if (!tedit_cli_add_startup(options, kind, argument, error, error_capacity)) {
                 return false;
             }
         }
     }
     if (literal_length > 0U &&
-        !tuicon_cli_add_startup(options, TUICON_STARTUP_TEXT, literal, error, error_capacity)) return false;
+        !tedit_cli_add_startup(options, TEDIT_STARTUP_TEXT, literal, error, error_capacity)) return false;
     if (options->show_help || options->show_version) return true;
-    if (!tuicon_serial_config_valid(&options->serial_config)) {
-        tuicon_cli_error(error, error_capacity, "Unsupported serial line configuration.");
+    if (!tedit_serial_config_valid(&options->serial_config)) {
+        tedit_cli_error(error, error_capacity, "Unsupported serial line configuration.");
         return false;
     }
     return true;
 }
 
-void tuicon_app_print_usage(const char *program, FILE *stream) {
-    const char *name = program != NULL && program[0] != '\0' ? program : "tuicon";
+void tedit_app_print_usage(const char *program, FILE *stream) {
+    const char *name = program != NULL && program[0] != '\0' ? program : "tedit";
     FILE *output = stream != NULL ? stream : stdout;
     (void)fprintf(output,
                   "Usage: %s [options] [file|device|text ...]\n"

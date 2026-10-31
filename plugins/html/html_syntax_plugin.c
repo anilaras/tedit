@@ -1,4 +1,4 @@
-#include "tuicon/syntax_plugin.h"
+#include "tedit/syntax_plugin.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -282,7 +282,7 @@ static size_t html_find(const uint8_t *line, size_t length, size_t offset,
 static bool template_open_at(
     const uint8_t *line, size_t length, size_t offset,
     TemplateSyntaxKind *kind, size_t *delimiter_length) {
-#if defined(TUICON_WEB_PLUGIN_PHP)
+#if defined(TEDIT_WEB_PLUGIN_PHP)
     if (html_prefix(line, length, offset, "<?php", false) &&
         (offset + 5U == length ||
          html_space(line[offset + 5U]))) {
@@ -301,7 +301,7 @@ static bool template_open_at(
         *delimiter_length = 2U;
         return true;
     }
-#elif defined(TUICON_WEB_PLUGIN_TWIG)
+#elif defined(TEDIT_WEB_PLUGIN_TWIG)
     if (html_prefix(line, length, offset, "{{", true)) {
         *kind = TEMPLATE_KIND_TWIG_EXPRESSION;
         *delimiter_length = 2U;
@@ -341,12 +341,12 @@ static size_t template_next_open(
     return length;
 }
 
-static void html_add_span(TuiconSyntaxSpan *spans, size_t span_capacity,
+static void html_add_span(TeditSyntaxSpan *spans, size_t span_capacity,
                           size_t *span_count, size_t start, size_t length,
-                          TuiconSyntaxStyle style) {
+                          TeditSyntaxStyle style) {
     if (length == 0U) return;
     if (*span_count > 0U) {
-        TuiconSyntaxSpan *previous = &spans[*span_count - 1U];
+        TeditSyntaxSpan *previous = &spans[*span_count - 1U];
         if (previous->style == style &&
             previous->start + previous->length == start) {
             previous->length += length;
@@ -354,7 +354,7 @@ static void html_add_span(TuiconSyntaxSpan *spans, size_t span_capacity,
         }
     }
     if (*span_count >= span_capacity) return;
-    spans[*span_count] = (TuiconSyntaxSpan){
+    spans[*span_count] = (TeditSyntaxSpan){
         .start = start, .length = length, .style = style
     };
     (*span_count)++;
@@ -439,74 +439,74 @@ static uint64_t html_finish_tag(uint64_t state, bool self_closing) {
 
 static void html_tokenize_comment(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t end = html_find(line, length, *offset, "-->");
     size_t template_end = template_next_open(
         line, end, *offset);
     if (template_end < end) {
         html_add_span(spans, span_capacity, span_count, *offset,
-                      template_end - *offset, TUICON_SYNTAX_COMMENT);
+                      template_end - *offset, TEDIT_SYNTAX_COMMENT);
         *offset = template_end;
         return;
     }
     if (end < length) {
         end += 3U;
         html_add_span(spans, span_capacity, span_count, *offset,
-                      end - *offset, TUICON_SYNTAX_COMMENT);
+                      end - *offset, TEDIT_SYNTAX_COMMENT);
         *offset = end;
         *state = html_set_mode(0U, HTML_MODE_TEXT);
     } else {
         html_add_span(spans, span_capacity, span_count, *offset,
-                      length - *offset, TUICON_SYNTAX_COMMENT);
+                      length - *offset, TEDIT_SYNTAX_COMMENT);
         *offset = length;
     }
 }
 
 static void html_tokenize_cdata(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t end = html_find(line, length, *offset, "]]>");
     size_t template_end = template_next_open(
         line, end, *offset);
     if (template_end < end) {
         html_add_span(spans, span_capacity, span_count, *offset,
-                      template_end - *offset, TUICON_SYNTAX_STRING);
+                      template_end - *offset, TEDIT_SYNTAX_STRING);
         *offset = template_end;
         return;
     }
     if (end < length) {
         end += 3U;
         html_add_span(spans, span_capacity, span_count, *offset,
-                      end - *offset, TUICON_SYNTAX_STRING);
+                      end - *offset, TEDIT_SYNTAX_STRING);
         *offset = end;
         *state = html_set_mode(0U, HTML_MODE_TEXT);
     } else {
         html_add_span(spans, span_capacity, span_count, *offset,
-                      length - *offset, TUICON_SYNTAX_STRING);
+                      length - *offset, TEDIT_SYNTAX_STRING);
         *offset = length;
     }
 }
 
 static void html_tokenize_processing(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t end = html_find(line, length, *offset, "?>");
     if (end < length) {
         end += 2U;
         html_add_span(spans, span_capacity, span_count, *offset,
-                      end - *offset, TUICON_SYNTAX_PREPROCESSOR);
+                      end - *offset, TEDIT_SYNTAX_PREPROCESSOR);
         *offset = end;
         *state = html_set_mode(0U, HTML_MODE_TEXT);
     } else {
         html_add_span(spans, span_capacity, span_count, *offset,
-                      length - *offset, TUICON_SYNTAX_PREPROCESSOR);
+                      length - *offset, TEDIT_SYNTAX_PREPROCESSOR);
         *offset = length;
     }
 }
 
 static void html_tokenize_declaration(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     HtmlSyntaxMode mode = html_mode(*state);
     while (*offset < length) {
@@ -526,20 +526,20 @@ static void html_tokenize_declaration(
         }
     }
     html_add_span(spans, span_capacity, span_count, start, *offset - start,
-                  TUICON_SYNTAX_PREPROCESSOR);
+                  TEDIT_SYNTAX_PREPROCESSOR);
     *state = html_set_mode(0U, mode);
 }
 
 static void web_tokenize_javascript(
     const uint8_t *line, size_t end, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count);
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count);
 static void web_tokenize_css(
     const uint8_t *line, size_t end, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count);
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count);
 
 static void html_tokenize_attribute_continuation(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     HtmlSyntaxMode mode = html_mode(*state);
     HtmlAttributeLanguage language = html_attribute_language(*state);
     bool unquoted = mode == HTML_MODE_ATTRIBUTE_UNQUOTED;
@@ -578,7 +578,7 @@ static void html_tokenize_attribute_continuation(
     } else {
         html_add_span(
             spans, span_capacity, span_count, start, *offset - start,
-            TUICON_SYNTAX_STRING);
+            TEDIT_SYNTAX_STRING);
     }
     if (*offset < length) {
         TemplateSyntaxKind kind;
@@ -591,7 +591,7 @@ static void html_tokenize_attribute_continuation(
     finished = unquoted;
     if (!unquoted && *offset < length && line[*offset] == quote) {
         html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                      TUICON_SYNTAX_STRING);
+                      TEDIT_SYNTAX_STRING);
         (*offset)++;
         finished = true;
     }
@@ -605,7 +605,7 @@ static void html_tokenize_attribute_continuation(
 
 static void html_tokenize_tag(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     uint8_t byte = line[*offset];
     if (html_space(byte)) {
         (*offset)++;
@@ -620,7 +620,7 @@ static void html_tokenize_tag(
             HtmlSyntaxMode content =
                 html_raw_mode_for_name(line + start, *offset - start);
             html_add_span(spans, span_capacity, span_count, start,
-                          *offset - start, TUICON_SYNTAX_KEYWORD);
+                          *offset - start, TEDIT_SYNTAX_KEYWORD);
             *state &= ~HTML_STATE_EXPECT_NAME;
             if ((*state & HTML_STATE_CLOSING_TAG) == 0U) {
                 *state = html_set_content(*state, content);
@@ -628,14 +628,14 @@ static void html_tokenize_tag(
             return;
         }
         html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                      TUICON_SYNTAX_ERROR);
+                      TEDIT_SYNTAX_ERROR);
         *state &= ~HTML_STATE_EXPECT_NAME;
         (*offset)++;
         return;
     }
     if (byte == (uint8_t)'>') {
         html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                      TUICON_SYNTAX_OPERATOR);
+                      TEDIT_SYNTAX_OPERATOR);
         (*offset)++;
         *state = html_finish_tag(*state, false);
         return;
@@ -643,14 +643,14 @@ static void html_tokenize_tag(
     if (byte == (uint8_t)'/' && *offset + 1U < length &&
         line[*offset + 1U] == (uint8_t)'>') {
         html_add_span(spans, span_capacity, span_count, *offset, 2U,
-                      TUICON_SYNTAX_OPERATOR);
+                      TEDIT_SYNTAX_OPERATOR);
         *offset += 2U;
         *state = html_finish_tag(*state, true);
         return;
     }
     if (byte == (uint8_t)'=') {
         html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                      TUICON_SYNTAX_OPERATOR);
+                      TEDIT_SYNTAX_OPERATOR);
         *state |= HTML_STATE_EXPECT_VALUE;
         (*offset)++;
         return;
@@ -660,7 +660,7 @@ static void html_tokenize_tag(
         if (byte == (uint8_t)'\'' || byte == (uint8_t)'"') {
             uint8_t quote = byte;
             html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                          TUICON_SYNTAX_STRING);
+                          TEDIT_SYNTAX_STRING);
             (*offset)++;
             *state = html_set_mode(
                 *state, quote == (uint8_t)'\'' ?
@@ -684,20 +684,20 @@ static void html_tokenize_tag(
         language = html_language_for_attribute(
             line + start, *offset - start);
         html_add_span(spans, span_capacity, span_count, start,
-                      *offset - start, TUICON_SYNTAX_TYPE);
+                      *offset - start, TEDIT_SYNTAX_TYPE);
         *state = html_set_attribute_language(*state, language);
         *state = web_set_mode(*state, WEB_MODE_NORMAL);
         return;
     }
     html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                  TUICON_SYNTAX_OPERATOR);
+                  TEDIT_SYNTAX_OPERATOR);
     (*offset)++;
 }
 
 static void web_tokenize_quoted(
     const uint8_t *line, size_t end, size_t *offset, uint64_t *state,
     uint8_t quote, WebSyntaxMode continued_mode,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     bool escaped = false;
     bool closed = false;
@@ -719,12 +719,12 @@ static void web_tokenize_quoted(
         *state = web_set_mode(*state, continued_mode);
     }
     html_add_span(spans, span_capacity, span_count, start, *offset - start,
-                  TUICON_SYNTAX_STRING);
+                  TEDIT_SYNTAX_STRING);
 }
 
 static void web_tokenize_block_comment(
     const uint8_t *line, size_t end, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     if (web_mode(*state) == WEB_MODE_NORMAL) *offset += 2U;
     while (*offset < end) {
@@ -735,14 +735,14 @@ static void web_tokenize_block_comment(
             *state = web_set_mode(*state, WEB_MODE_NORMAL);
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_COMMENT);
+                TEDIT_SYNTAX_COMMENT);
             return;
         }
         (*offset)++;
     }
     *state = web_set_mode(*state, WEB_MODE_BLOCK_COMMENT);
     html_add_span(spans, span_capacity, span_count, start, *offset - start,
-                  TUICON_SYNTAX_COMMENT);
+                  TEDIT_SYNTAX_COMMENT);
 }
 
 static bool web_javascript_operator(uint8_t byte) {
@@ -775,7 +775,7 @@ static bool web_css_operator(uint8_t byte) {
 
 static void web_tokenize_number(
     const uint8_t *line, size_t end, size_t *offset,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count,
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count,
     bool css) {
     size_t start = *offset;
     if (!css && *offset + 2U <= end &&
@@ -843,12 +843,12 @@ static void web_tokenize_number(
         (*offset)++;
     }
     html_add_span(spans, span_capacity, span_count, start, *offset - start,
-                  TUICON_SYNTAX_NUMBER);
+                  TEDIT_SYNTAX_NUMBER);
 }
 
 static void web_tokenize_javascript(
     const uint8_t *line, size_t end, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     static const char keywords[] =
         "as async await break case catch class const continue debugger "
         "default delete do else export extends finally for from function "
@@ -888,7 +888,7 @@ static void web_tokenize_javascript(
         if (byte == (uint8_t)'/' && *offset + 1U < end &&
             line[*offset + 1U] == (uint8_t)'/') {
             html_add_span(spans, span_capacity, span_count, *offset,
-                          end - *offset, TUICON_SYNTAX_COMMENT);
+                          end - *offset, TEDIT_SYNTAX_COMMENT);
             *offset = end;
             continue;
         }
@@ -910,7 +910,7 @@ static void web_tokenize_javascript(
             continue;
         }
         if (web_identifier_start(byte)) {
-            TuiconSyntaxStyle style = TUICON_SYNTAX_NORMAL;
+            TeditSyntaxStyle style = TEDIT_SYNTAX_NORMAL;
             start = *offset;
             (*offset)++;
             while (*offset < end &&
@@ -918,12 +918,12 @@ static void web_tokenize_javascript(
                 (*offset)++;
             }
             if (web_word_in(line + start, *offset - start, keywords)) {
-                style = TUICON_SYNTAX_KEYWORD;
+                style = TEDIT_SYNTAX_KEYWORD;
             } else if (web_word_in(
                            line + start, *offset - start, builtins)) {
-                style = TUICON_SYNTAX_BUILTIN;
+                style = TEDIT_SYNTAX_BUILTIN;
             }
-            if (style != TUICON_SYNTAX_NORMAL) {
+            if (style != TEDIT_SYNTAX_NORMAL) {
                 html_add_span(
                     spans, span_capacity, span_count, start, *offset - start,
                     style);
@@ -950,7 +950,7 @@ static void web_tokenize_javascript(
             }
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_OPERATOR);
+                TEDIT_SYNTAX_OPERATOR);
             continue;
         }
         (*offset)++;
@@ -969,7 +969,7 @@ static bool web_css_hex(uint8_t byte) {
 
 static void web_tokenize_css(
     const uint8_t *line, size_t end, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     static const char values[] =
         "absolute auto block calc currentColor dashed fixed flex grid hsl "
         "hsla inherit initial inline none relative revert rgb rgba solid "
@@ -1020,7 +1020,7 @@ static void web_tokenize_css(
             }
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_PREPROCESSOR);
+                TEDIT_SYNTAX_PREPROCESSOR);
             continue;
         }
         if (*offset + 1U < end &&
@@ -1047,7 +1047,7 @@ static void web_tokenize_css(
                      digits == 6U || digits == 8U);
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                color ? TUICON_SYNTAX_NUMBER : TUICON_SYNTAX_KEYWORD);
+                color ? TEDIT_SYNTAX_NUMBER : TEDIT_SYNTAX_KEYWORD);
             continue;
         }
         if (web_ascii_digit(byte) ||
@@ -1058,7 +1058,7 @@ static void web_tokenize_css(
             continue;
         }
         if (web_css_identifier_start(byte)) {
-            TuiconSyntaxStyle style = TUICON_SYNTAX_NORMAL;
+            TeditSyntaxStyle style = TEDIT_SYNTAX_NORMAL;
             size_t look;
             start = *offset;
             (*offset)++;
@@ -1069,12 +1069,12 @@ static void web_tokenize_css(
             look = *offset;
             while (look < end && html_space(line[look])) look++;
             if (look < end && line[look] == (uint8_t)':') {
-                style = TUICON_SYNTAX_TYPE;
+                style = TEDIT_SYNTAX_TYPE;
             } else if (web_word_in_ascii_fold(
                            line + start, *offset - start, values)) {
-                style = TUICON_SYNTAX_BUILTIN;
+                style = TEDIT_SYNTAX_BUILTIN;
             }
-            if (style != TUICON_SYNTAX_NORMAL) {
+            if (style != TEDIT_SYNTAX_NORMAL) {
                 html_add_span(
                     spans, span_capacity, span_count, start, *offset - start,
                     style);
@@ -1083,7 +1083,7 @@ static void web_tokenize_css(
         }
         if (web_css_operator(byte)) {
             html_add_span(spans, span_capacity, span_count, *offset, 1U,
-                          TUICON_SYNTAX_OPERATOR);
+                          TEDIT_SYNTAX_OPERATOR);
         }
         (*offset)++;
     }
@@ -1103,16 +1103,16 @@ static size_t html_find_raw_close(
 
 static void html_tokenize_raw(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     HtmlSyntaxMode mode = html_mode(*state);
     const char *name = html_raw_closing_name(mode);
     size_t name_length = html_text_length(name);
     if (line[*offset] == (uint8_t)'<' &&
         html_raw_close_at(line, length, *offset, name)) {
         html_add_span(spans, span_capacity, span_count, *offset, 2U,
-                      TUICON_SYNTAX_OPERATOR);
+                      TEDIT_SYNTAX_OPERATOR);
         html_add_span(spans, span_capacity, span_count, *offset + 2U,
-                      name_length, TUICON_SYNTAX_KEYWORD);
+                      name_length, TEDIT_SYNTAX_KEYWORD);
         *offset += 2U + name_length;
         *state = html_set_mode(
             HTML_STATE_CLOSING_TAG, HTML_MODE_TAG);
@@ -1138,7 +1138,7 @@ static void html_tokenize_raw(
         size_t end = html_entity_end(line, length, *offset);
         if (end > *offset) {
             html_add_span(spans, span_capacity, span_count, *offset,
-                          end - *offset, TUICON_SYNTAX_BUILTIN);
+                          end - *offset, TEDIT_SYNTAX_BUILTIN);
             *offset = end;
             return;
         }
@@ -1148,7 +1148,7 @@ static void html_tokenize_raw(
 
 static void html_tokenize_text(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start;
     if (html_prefix(line, length, *offset, "<!--", true)) {
         *state = html_set_mode(0U, HTML_MODE_COMMENT);
@@ -1173,7 +1173,7 @@ static void html_tokenize_text(
         if (name < length && html_tag_name_byte(line[name])) {
             size_t operator_length = closing ? 2U : 1U;
             html_add_span(spans, span_capacity, span_count, *offset,
-                          operator_length, TUICON_SYNTAX_OPERATOR);
+                          operator_length, TEDIT_SYNTAX_OPERATOR);
             *offset += operator_length;
             *state = html_set_mode(
                 HTML_STATE_EXPECT_NAME |
@@ -1186,7 +1186,7 @@ static void html_tokenize_text(
         size_t end = html_entity_end(line, length, *offset);
         if (end > *offset) {
             html_add_span(spans, span_capacity, span_count, *offset,
-                          end - *offset, TUICON_SYNTAX_BUILTIN);
+                          end - *offset, TEDIT_SYNTAX_BUILTIN);
             *offset = end;
             return;
         }
@@ -1241,7 +1241,7 @@ static bool template_operator(uint8_t byte) {
 static void template_tokenize_string(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
     uint8_t quote, TemplateLexMode continued_mode,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     bool escaped = false;
     bool closed = false;
@@ -1262,12 +1262,12 @@ static void template_tokenize_string(
         *state, closed ? TEMPLATE_LEX_NORMAL : continued_mode);
     html_add_span(
         spans, span_capacity, span_count, start, *offset - start,
-        TUICON_SYNTAX_STRING);
+        TEDIT_SYNTAX_STRING);
 }
 
 static void template_tokenize_block_comment(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     if (template_lex_mode(*state) == TEMPLATE_LEX_NORMAL) *offset += 2U;
     while (*offset < length) {
@@ -1279,7 +1279,7 @@ static void template_tokenize_block_comment(
                 *state, TEMPLATE_LEX_NORMAL);
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_COMMENT);
+                TEDIT_SYNTAX_COMMENT);
             return;
         }
         (*offset)++;
@@ -1288,7 +1288,7 @@ static void template_tokenize_block_comment(
         *state, TEMPLATE_LEX_BLOCK_COMMENT);
     html_add_span(
         spans, span_capacity, span_count, start, *offset - start,
-        TUICON_SYNTAX_COMMENT);
+        TEDIT_SYNTAX_COMMENT);
 }
 
 static uint16_t template_hash16(const uint8_t *text, size_t length) {
@@ -1303,7 +1303,7 @@ static uint16_t template_hash16(const uint8_t *text, size_t length) {
 
 static bool template_begin_php_heredoc(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t opening = *offset;
     size_t name_start, name_length;
     uint8_t quote = 0U;
@@ -1341,14 +1341,14 @@ static bool template_begin_php_heredoc(
         *state, TEMPLATE_LEX_PHP_HEREDOC);
     html_add_span(
         spans, span_capacity, span_count, opening, *offset - opening,
-        TUICON_SYNTAX_PREPROCESSOR);
+        TEDIT_SYNTAX_PREPROCESSOR);
     *offset = length;
     return true;
 }
 
 static void template_tokenize_php_heredoc(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     size_t name_start, name_end, after;
     uint16_t wanted = (uint16_t)(
@@ -1377,7 +1377,7 @@ static void template_tokenize_php_heredoc(
             line + name_start, name_end - name_start) == wanted) {
         html_add_span(
             spans, span_capacity, span_count, start, name_end - start,
-            TUICON_SYNTAX_PREPROCESSOR);
+            TEDIT_SYNTAX_PREPROCESSOR);
         *offset = name_end;
         *state &= ~TEMPLATE_STATE_DATA_MASK;
         *state = template_set_lex_mode(
@@ -1386,7 +1386,7 @@ static void template_tokenize_php_heredoc(
         *offset = length;
         html_add_span(
             spans, span_capacity, span_count, start, length - start,
-            TUICON_SYNTAX_STRING);
+            TEDIT_SYNTAX_STRING);
     }
 }
 
@@ -1399,7 +1399,7 @@ static void template_finish(uint64_t *state) {
 
 static void template_tokenize_comment(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     while (*offset < length &&
            !template_close_at(
@@ -1408,11 +1408,11 @@ static void template_tokenize_comment(
     }
     html_add_span(
         spans, span_capacity, span_count, start, *offset - start,
-        TUICON_SYNTAX_COMMENT);
+        TEDIT_SYNTAX_COMMENT);
     if (*offset < length) {
         html_add_span(
             spans, span_capacity, span_count, *offset, 2U,
-            TUICON_SYNTAX_PREPROCESSOR);
+            TEDIT_SYNTAX_PREPROCESSOR);
         *offset += 2U;
         template_finish(state);
     }
@@ -1420,7 +1420,7 @@ static void template_tokenize_comment(
 
 static void template_tokenize_code(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     static const char php_keywords[] =
         "abstract and array as break callable case catch class clone const "
         "continue declare default do echo else elseif empty enddeclare endfor "
@@ -1489,7 +1489,7 @@ static void template_tokenize_code(
         if (template_close_at(line, length, *offset, kind)) {
             html_add_span(
                 spans, span_capacity, span_count, *offset, 2U,
-                TUICON_SYNTAX_PREPROCESSOR);
+                TEDIT_SYNTAX_PREPROCESSOR);
             *offset += 2U;
             template_finish(state);
             return;
@@ -1520,7 +1520,7 @@ static void template_tokenize_code(
             }
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_COMMENT);
+                TEDIT_SYNTAX_COMMENT);
             continue;
         }
         if (byte == (uint8_t)'\'' || byte == (uint8_t)'"' ||
@@ -1547,11 +1547,11 @@ static void template_tokenize_code(
             }
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_BUILTIN);
+                TEDIT_SYNTAX_BUILTIN);
             continue;
         }
         if (template_identifier_start(byte)) {
-            TuiconSyntaxStyle style = TUICON_SYNTAX_NORMAL;
+            TeditSyntaxStyle style = TEDIT_SYNTAX_NORMAL;
             bool function_call;
             size_t look;
             start = *offset;
@@ -1570,24 +1570,24 @@ static void template_tokenize_code(
                      line + start, *offset - start, php_builtins) :
                  web_word_in(
                      line + start, *offset - start, twig_builtins))) {
-                style = TUICON_SYNTAX_BUILTIN;
+                style = TEDIT_SYNTAX_BUILTIN;
             } else if (php ?
                        web_word_in_ascii_fold(
                            line + start, *offset - start, php_keywords) :
                        web_word_in(
                            line + start, *offset - start, twig_keywords)) {
-                style = TUICON_SYNTAX_KEYWORD;
+                style = TEDIT_SYNTAX_KEYWORD;
             } else if (php && web_word_in_ascii_fold(
                                   line + start, *offset - start, php_types)) {
-                style = TUICON_SYNTAX_TYPE;
+                style = TEDIT_SYNTAX_TYPE;
             } else if (php ?
                        web_word_in_ascii_fold(
                            line + start, *offset - start, php_builtins) :
                        web_word_in(
                            line + start, *offset - start, twig_builtins)) {
-                style = TUICON_SYNTAX_BUILTIN;
+                style = TEDIT_SYNTAX_BUILTIN;
             }
-            if (style != TUICON_SYNTAX_NORMAL) {
+            if (style != TEDIT_SYNTAX_NORMAL) {
                 html_add_span(
                     spans, span_capacity, span_count, start, *offset - start,
                     style);
@@ -1612,7 +1612,7 @@ static void template_tokenize_code(
             }
             html_add_span(
                 spans, span_capacity, span_count, start, *offset - start,
-                TUICON_SYNTAX_OPERATOR);
+                TEDIT_SYNTAX_OPERATOR);
             continue;
         }
         (*offset)++;
@@ -1621,7 +1621,7 @@ static void template_tokenize_code(
 
 static void template_tokenize(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     TemplateSyntaxKind kind = template_kind(*state);
     if (kind == TEMPLATE_KIND_TWIG_COMMENT) {
         template_tokenize_comment(
@@ -1638,7 +1638,7 @@ static void template_tokenize(
 
 static bool html_tokenize_line(
     const uint8_t *line, size_t length, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t offset = 0U;
     if (line == NULL || state == NULL || spans == NULL ||
         span_count == NULL) {
@@ -1659,7 +1659,7 @@ static bool html_tokenize_line(
                 line, length, offset, &kind, &delimiter_length)) {
             html_add_span(
                 spans, span_capacity, span_count, offset, delimiter_length,
-                TUICON_SYNTAX_PREPROCESSOR);
+                TEDIT_SYNTAX_PREPROCESSOR);
             offset += delimiter_length;
             *state |= TEMPLATE_STATE_ACTIVE;
             *state = template_set_kind(*state, kind);
@@ -1713,7 +1713,7 @@ static bool html_tokenize_line(
 
 static bool javascript_tokenize_line(
     const uint8_t *line, size_t length, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t offset = 0U;
     WebSyntaxMode mode;
     if (line == NULL || state == NULL || spans == NULL ||
@@ -1731,7 +1731,7 @@ static bool javascript_tokenize_line(
 
 static bool css_tokenize_line(
     const uint8_t *line, size_t length, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t offset = 0U;
     WebSyntaxMode mode;
     if (line == NULL || state == NULL || spans == NULL ||
@@ -1747,67 +1747,67 @@ static bool css_tokenize_line(
     return true;
 }
 
-const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void);
+const TeditSyntaxPluginDescriptorV1 *tedit_syntax_plugin_v1(void);
 
-const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void) {
-#if defined(TUICON_WEB_PLUGIN_PHP)
-    static const TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+const TeditSyntaxPluginDescriptorV1 *tedit_syntax_plugin_v1(void) {
+#if defined(TEDIT_WEB_PLUGIN_PHP)
+    static const TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "php",
         .name = "PHP + HTML",
         .extensions = "php,phtml,php3,php4,php5,phps,inc,PHP,PHTML",
         .filenames = "",
         .shebang = "php",
-        .max_line_bytes = TUICON_SYNTAX_PLUGIN_MAX_LINE_BYTES,
+        .max_line_bytes = TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES,
         .tokenize_line = html_tokenize_line
     };
-#elif defined(TUICON_WEB_PLUGIN_TWIG)
-    static const TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+#elif defined(TEDIT_WEB_PLUGIN_TWIG)
+    static const TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "twig",
         .name = "Twig + HTML",
         .extensions = "twig,TWIG",
         .filenames = "",
         .shebang = "",
-        .max_line_bytes = TUICON_SYNTAX_PLUGIN_MAX_LINE_BYTES,
+        .max_line_bytes = TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES,
         .tokenize_line = html_tokenize_line
     };
-#elif defined(TUICON_WEB_PLUGIN_JAVASCRIPT)
-    static const TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+#elif defined(TEDIT_WEB_PLUGIN_JAVASCRIPT)
+    static const TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "javascript",
         .name = "JavaScript",
         .extensions = "js,mjs,cjs,JS,MJS,CJS",
         .filenames = "",
         .shebang = "node",
-        .max_line_bytes = TUICON_SYNTAX_PLUGIN_MAX_LINE_BYTES,
+        .max_line_bytes = TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES,
         .tokenize_line = javascript_tokenize_line
     };
-#elif defined(TUICON_WEB_PLUGIN_CSS)
-    static const TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+#elif defined(TEDIT_WEB_PLUGIN_CSS)
+    static const TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "css",
         .name = "CSS",
         .extensions = "css,CSS",
         .filenames = "",
         .shebang = "",
-        .max_line_bytes = TUICON_SYNTAX_PLUGIN_MAX_LINE_BYTES,
+        .max_line_bytes = TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES,
         .tokenize_line = css_tokenize_line
     };
 #else
-    static const TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+    static const TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "html",
         .name = "HTML",
         .extensions = "html,htm,xhtml,shtml,hta,HTML,HTM,XHTML,SHTML,HTA",
         .filenames = "",
         .shebang = "",
-        .max_line_bytes = TUICON_SYNTAX_PLUGIN_MAX_LINE_BYTES,
+        .max_line_bytes = TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES,
         .tokenize_line = html_tokenize_line
     };
 #endif

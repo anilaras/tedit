@@ -1,4 +1,4 @@
-#include "tuicon/plugin_trust.h"
+#include "tedit/plugin_trust.h"
 
 #include <fcntl.h>
 #include <stdbool.h>
@@ -17,30 +17,30 @@ static bool test_plugin_trust_restore_environment(
 }
 
 bool test_plugin_trust(void) {
-    char temporary[] = "/tmp/tuicon-plugin-trust-XXXXXX";
-    char directory[TUICON_SYNTAX_PLUGIN_PATH_CAPACITY] = "";
-    char trust_path[TUICON_SYNTAX_PLUGIN_PATH_CAPACITY] = "";
-    char registry_path[TUICON_SYNTAX_PLUGIN_PATH_CAPACITY] = "";
-    char paths[16][TUICON_SYNTAX_PLUGIN_PATH_CAPACITY];
+    char temporary[] = "/tmp/tedit-plugin-trust-XXXXXX";
+    char directory[TEDIT_SYNTAX_PLUGIN_PATH_CAPACITY] = "";
+    char trust_path[TEDIT_SYNTAX_PLUGIN_PATH_CAPACITY] = "";
+    char registry_path[TEDIT_SYNTAX_PLUGIN_PATH_CAPACITY] = "";
+    char paths[16][TEDIT_SYNTAX_PLUGIN_PATH_CAPACITY];
     char error[160];
     const char *current_xdg = getenv("XDG_CONFIG_HOME");
     char *saved_xdg = current_xdg != NULL ? strdup(current_xdg) : NULL;
     bool had_xdg = current_xdg != NULL;
-    TuiconSyntaxPluginIdentity first = {
+    TeditSyntaxPluginIdentity first = {
         .device = 11U,
         .inode = 22U,
         .size = 33U,
         .mtime_seconds = 44,
         .mtime_nanoseconds = 55
     };
-    TuiconSyntaxPluginIdentity second = {
+    TeditSyntaxPluginIdentity second = {
         .device = 66U,
         .inode = 77U,
         .size = 88U,
         .mtime_seconds = 99,
         .mtime_nanoseconds = 111
     };
-    TuiconSyntaxPluginIdentity changed;
+    TeditSyntaxPluginIdentity changed;
     struct stat status;
     size_t count = 0U;
     bool trusted = true;
@@ -55,30 +55,30 @@ bool test_plugin_trust(void) {
     }
     (void)snprintf(
         first.real_path, sizeof(first.real_path),
-        "/tmp/tuicon-persistent-first.so");
+        "/tmp/tedit-persistent-first.so");
     (void)snprintf(
         second.real_path, sizeof(second.real_path),
-        "/tmp/tuicon-persistent-second.so");
+        "/tmp/tedit-persistent-second.so");
     error[0] = '\0';
-    if (!tuicon_plugin_trust_contains(
+    if (!tedit_plugin_trust_contains(
             &first, &trusted, error, sizeof(error)) ||
         trusted ||
-        !tuicon_plugin_registry_list(
+        !tedit_plugin_registry_list(
             paths, sizeof(paths) / sizeof(paths[0]), &count,
             error, sizeof(error)) ||
         count != 0U ||
-        !tuicon_plugin_trust_add(
+        !tedit_plugin_trust_add(
             &first, error, sizeof(error)) ||
-        !tuicon_plugin_trust_contains(
+        !tedit_plugin_trust_contains(
             &first, &trusted, error, sizeof(error)) ||
         !trusted ||
-        !tuicon_plugin_registry_add(
+        !tedit_plugin_registry_add(
             &first, error, sizeof(error)) ||
-        !tuicon_plugin_registry_add(
+        !tedit_plugin_registry_add(
             &first, error, sizeof(error)) ||
-        !tuicon_plugin_registry_add(
+        !tedit_plugin_registry_add(
             &second, error, sizeof(error)) ||
-        !tuicon_plugin_registry_list(
+        !tedit_plugin_registry_list(
             paths, sizeof(paths) / sizeof(paths[0]), &count,
             error, sizeof(error)) ||
         count != 2U ||
@@ -88,13 +88,13 @@ bool test_plugin_trust(void) {
     }
     changed = first;
     changed.mtime_nanoseconds++;
-    if (!tuicon_plugin_trust_contains(
+    if (!tedit_plugin_trust_contains(
             &changed, &trusted, error, sizeof(error)) ||
         trusted) {
         goto done;
     }
     result = snprintf(
-        directory, sizeof(directory), "%s/tuicon", temporary);
+        directory, sizeof(directory), "%s/tedit", temporary);
     if (result < 0 || (size_t)result >= sizeof(directory)) goto done;
     result = snprintf(
         trust_path, sizeof(trust_path),
@@ -114,7 +114,7 @@ bool test_plugin_trust(void) {
     }
     if (unlink(registry_path) != 0 ||
         symlink(trust_path, registry_path) != 0 ||
-        tuicon_plugin_registry_list(
+        tedit_plugin_registry_list(
             paths, sizeof(paths) / sizeof(paths[0]), &count,
             error, sizeof(error)) ||
         unlink(registry_path) != 0) {
@@ -133,7 +133,7 @@ bool test_plugin_trust(void) {
             goto done;
         }
         if (close(fd) != 0) goto done;
-        if (tuicon_plugin_registry_list(
+        if (tedit_plugin_registry_list(
                 paths, sizeof(paths) / sizeof(paths[0]), &count,
                 error, sizeof(error))) {
             goto done;

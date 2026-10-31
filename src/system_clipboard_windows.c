@@ -1,36 +1,36 @@
-#include "tuicon/system_clipboard.h"
+#include "tedit/system_clipboard.h"
 #include "windows_internal.h"
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
-static UINT tuicon_windows_binary_format(void) {
-    return RegisterClipboardFormatW(L"TUICON.Binary.v1");
+static UINT tedit_windows_binary_format(void) {
+    return RegisterClipboardFormatW(L"TEDIT.Binary.v1");
 }
-void tuicon_system_clipboard_init(TuiconSystemClipboard *clipboard, size_t max_bytes) {
+void tedit_system_clipboard_init(TeditSystemClipboard *clipboard, size_t max_bytes) {
     if (clipboard == NULL) return;
     memset(clipboard, 0, sizeof(*clipboard));
     clipboard->fd = -1; clipboard->pid = -1; clipboard->max_bytes = max_bytes;
 }
-void tuicon_system_clipboard_clear_result(TuiconSystemClipboard *clipboard) {
+void tedit_system_clipboard_clear_result(TeditSystemClipboard *clipboard) {
     if (clipboard == NULL) return;
     free(clipboard->data);
     clipboard->data = NULL; clipboard->length = 0U; clipboard->capacity = 0U;
-    clipboard->kind = TUICON_CLIPBOARD_JOB_NONE; clipboard->binary = false;
+    clipboard->kind = TEDIT_CLIPBOARD_JOB_NONE; clipboard->binary = false;
 }
-void tuicon_system_clipboard_destroy(TuiconSystemClipboard *clipboard) {
-    tuicon_system_clipboard_clear_result(clipboard);
+void tedit_system_clipboard_destroy(TeditSystemClipboard *clipboard) {
+    tedit_system_clipboard_clear_result(clipboard);
 }
-bool tuicon_system_clipboard_start_copy(TuiconSystemClipboard *clipboard,
+bool tedit_system_clipboard_start_copy(TeditSystemClipboard *clipboard,
                                         const uint8_t *data, size_t length, bool binary) {
     HGLOBAL text_handle = NULL, binary_handle = NULL;
     wchar_t *wide;
-    UINT format = tuicon_windows_binary_format();
+    UINT format = tedit_windows_binary_format();
     bool result = false;
     int wide_count = 0;
     if (clipboard == NULL || (data == NULL && length > 0U) || length > clipboard->max_bytes ||
         length > INT_MAX || format == 0U) return false;
-    tuicon_system_clipboard_clear_result(clipboard);
+    tedit_system_clipboard_clear_result(clipboard);
     if (binary) {
         uint8_t *target;
         if (length > SIZE_MAX - sizeof(uint64_t)) return false;
@@ -70,20 +70,20 @@ bool tuicon_system_clipboard_start_copy(TuiconSystemClipboard *clipboard,
         }
     }
     CloseClipboard();
-    if (result) clipboard->kind = TUICON_CLIPBOARD_JOB_COPY;
+    if (result) clipboard->kind = TEDIT_CLIPBOARD_JOB_COPY;
 cleanup:
     if (binary_handle != NULL) GlobalFree(binary_handle);
     if (text_handle != NULL) GlobalFree(text_handle);
     return result;
 }
-bool tuicon_system_clipboard_start_paste(TuiconSystemClipboard *clipboard) {
-    UINT format = tuicon_windows_binary_format();
+bool tedit_system_clipboard_start_paste(TeditSystemClipboard *clipboard) {
+    UINT format = tedit_windows_binary_format();
     HGLOBAL handle;
     const void *source;
     SIZE_T size;
     bool result = false;
     if (clipboard == NULL || !OpenClipboard(GetConsoleWindow())) return false;
-    tuicon_system_clipboard_clear_result(clipboard);
+    tedit_system_clipboard_clear_result(clipboard);
     if (format != 0U && IsClipboardFormatAvailable(format)) {
         uint64_t length;
         handle = GetClipboardData(format);
@@ -126,20 +126,20 @@ bool tuicon_system_clipboard_start_paste(TuiconSystemClipboard *clipboard) {
         }
     }
     CloseClipboard();
-    if (result) clipboard->kind = TUICON_CLIPBOARD_JOB_PASTE;
-    else tuicon_system_clipboard_clear_result(clipboard);
+    if (result) clipboard->kind = TEDIT_CLIPBOARD_JOB_PASTE;
+    else tedit_system_clipboard_clear_result(clipboard);
     return result;
 }
-short tuicon_system_clipboard_events(const TuiconSystemClipboard *clipboard) {
+short tedit_system_clipboard_events(const TeditSystemClipboard *clipboard) {
     (void)clipboard; return 0;
 }
-TuiconClipboardProcessResult tuicon_system_clipboard_process(TuiconSystemClipboard *clipboard, short revents) {
+TeditClipboardProcessResult tedit_system_clipboard_process(TeditSystemClipboard *clipboard, short revents) {
     (void)revents;
-    if (clipboard == NULL || clipboard->kind == TUICON_CLIPBOARD_JOB_NONE) return TUICON_CLIPBOARD_PROCESS_NONE;
-    clipboard->kind = TUICON_CLIPBOARD_JOB_NONE;
-    return TUICON_CLIPBOARD_PROCESS_COMPLETE;
+    if (clipboard == NULL || clipboard->kind == TEDIT_CLIPBOARD_JOB_NONE) return TEDIT_CLIPBOARD_PROCESS_NONE;
+    clipboard->kind = TEDIT_CLIPBOARD_JOB_NONE;
+    return TEDIT_CLIPBOARD_PROCESS_COMPLETE;
 }
-const uint8_t *tuicon_system_clipboard_data(const TuiconSystemClipboard *clipboard, size_t *length) {
+const uint8_t *tedit_system_clipboard_data(const TeditSystemClipboard *clipboard, size_t *length) {
     if (length != NULL) *length = clipboard != NULL ? clipboard->length : 0U;
     return clipboard != NULL ? clipboard->data : NULL;
 }

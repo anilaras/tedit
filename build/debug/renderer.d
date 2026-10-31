@@ -1,4 +1,4 @@
-build/debug/renderer.o: src/renderer.c include/tuicon/renderer.h \
- include/tuicon/util.h
-include/tuicon/renderer.h:
-include/tuicon/util.h:
+build/debug/renderer.o: src/renderer.c include/tedit/renderer.h \
+ include/tedit/util.h
+include/tedit/renderer.h:
+include/tedit/util.h:

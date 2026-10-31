@@ -1,8 +1,8 @@
-#include "tuicon/app.h"
-#include "tuicon/file.h"
-#include "tuicon/file_browser.h"
-#include "tuicon/input.h"
-#include "tuicon/terminal.h"
+#include "tedit/app.h"
+#include "tedit/file.h"
+#include "tedit/file_browser.h"
+#include "tedit/input.h"
+#include "tedit/terminal.h"
 #include "../src/windows_internal.h"
 #include <errno.h>
 #include <stdio.h>
@@ -34,81 +34,81 @@ static bool test_windows_files(void) {
     static const uint8_t original[] = { 'A', '\r', '\n', 0x1a, 0, 0xff };
     uint8_t bytes[16];
     int fd = mkstemp(path);
-    TuiconDocument document;
-    TuiconFileInfo info;
-    TuiconFileBrowser browser;
+    TeditDocument document;
+    TeditFileInfo info;
+    TeditFileBrowser browser;
     CHECK(fd >= 0);
     CHECK(write(fd, original, sizeof(original)) == sizeof(original));
     CHECK(close(fd) == 0);
     CHECK(snprintf(unicode_path, sizeof(unicode_path), "%s-\xc5\x9f\xc4\xb1\xc4\x9f.bin", path) > 0);
     CHECK(rename(path, unicode_path) == 0);
     CHECK(realpath(unicode_path, canonical) != NULL && strchr(canonical, '\\') == NULL);
-    tuicon_document_init(&document, 1024U, 1024U);
-    CHECK(tuicon_file_load(canonical, "binary", &document, &info, error, sizeof(error)) == TUICON_FILE_OK);
+    tedit_document_init(&document, 1024U, 1024U);
+    CHECK(tedit_file_load(canonical, "binary", &document, &info, error, sizeof(error)) == TEDIT_FILE_OK);
     CHECK(document.length == sizeof(original));
-    CHECK(tuicon_document_copy(&document, 0U, bytes, sizeof(bytes)) == sizeof(original));
+    CHECK(tedit_document_copy(&document, 0U, bytes, sizeof(bytes)) == sizeof(original));
     CHECK(memcmp(bytes, original, sizeof(original)) == 0);
-    CHECK(tuicon_document_set(&document, (const uint8_t *)"new\r\n", 5U));
-    CHECK(tuicon_file_save(&document, &info, false, error, sizeof(error)) == TUICON_FILE_OK);
+    CHECK(tedit_document_set(&document, (const uint8_t *)"new\r\n", 5U));
+    CHECK(tedit_file_save(&document, &info, false, error, sizeof(error)) == TEDIT_FILE_OK);
     fd = open(canonical, O_RDONLY | O_NOFOLLOW);
     CHECK(fd >= 0 && read(fd, bytes, sizeof(bytes)) == 5 && memcmp(bytes, "new\r\n", 5U) == 0);
     CHECK(close(fd) == 0);
     fd = open(canonical, O_WRONLY | O_APPEND);
     CHECK(fd >= 0 && write(fd, "!", 1U) == 1 && close(fd) == 0);
-    CHECK(tuicon_file_save(&document, &info, false, error, sizeof(error)) == TUICON_FILE_CONFLICT);
-    CHECK(tuicon_file_save(&document, &info, true, error, sizeof(error)) == TUICON_FILE_OK);
-    tuicon_file_browser_init(&browser);
-    CHECK(tuicon_file_browser_open(&browser, TUICON_FILE_BROWSER_OPEN, TUICON_FILE_BROWSER_OPEN_DOCUMENT,
+    CHECK(tedit_file_save(&document, &info, false, error, sizeof(error)) == TEDIT_FILE_CONFLICT);
+    CHECK(tedit_file_save(&document, &info, true, error, sizeof(error)) == TEDIT_FILE_OK);
+    tedit_file_browser_init(&browser);
+    CHECK(tedit_file_browser_open(&browser, TEDIT_FILE_BROWSER_OPEN, TEDIT_FILE_BROWSER_OPEN_DOCUMENT,
                                    1U, canonical, error, sizeof(error)));
     CHECK(browser.entry_count > 0U);
-    tuicon_file_browser_destroy(&browser);
+    tedit_file_browser_destroy(&browser);
     CHECK(unlink(canonical) == 0);
-    CHECK(tuicon_file_prepare_new(canonical, &info, error, sizeof(error)) == TUICON_FILE_OK);
-    CHECK(tuicon_file_save(&document, &info, false, error, sizeof(error)) == TUICON_FILE_OK);
+    CHECK(tedit_file_prepare_new(canonical, &info, error, sizeof(error)) == TEDIT_FILE_OK);
+    CHECK(tedit_file_save(&document, &info, false, error, sizeof(error)) == TEDIT_FILE_OK);
     CHECK(unlink(canonical) == 0);
-    tuicon_document_destroy(&document);
+    tedit_document_destroy(&document);
     return true;
 }
 static bool test_windows_serial(void) {
-    TuiconSerial serial;
-    TuiconSerialConfig config;
-    TuiconAppOptions *options = malloc(sizeof(*options));
+    TeditSerial serial;
+    TeditSerialConfig config;
+    TeditAppOptions *options = malloc(sizeof(*options));
     char error[256];
-    const char *arguments[] = { "tuicon", "COM12", "--baud", "250000" };
+    const char *arguments[] = { "tedit", "COM12", "--baud", "250000" };
     unsigned number;
     CHECK(options != NULL);
-    CHECK(tuicon_win_com_name("com12", &number) && number == 12U);
-    CHECK(tuicon_win_com_name("\\\\.\\COM123", &number) && number == 123U);
-    CHECK(!tuicon_win_com_name("COM0", NULL) && !tuicon_win_com_name("COM1/file", NULL));
-    CHECK(!tuicon_win_com_name("COM99999999999999", NULL));
-    CHECK(tuicon_app_parse_options(4, arguments, options, error, sizeof(error)));
-    CHECK(options->startup_count == 1U && options->startup[0].kind == TUICON_STARTUP_DEVICE);
+    CHECK(tedit_win_com_name("com12", &number) && number == 12U);
+    CHECK(tedit_win_com_name("\\\\.\\COM123", &number) && number == 123U);
+    CHECK(!tedit_win_com_name("COM0", NULL) && !tedit_win_com_name("COM1/file", NULL));
+    CHECK(!tedit_win_com_name("COM99999999999999", NULL));
+    CHECK(tedit_app_parse_options(4, arguments, options, error, sizeof(error)));
+    CHECK(options->startup_count == 1U && options->startup[0].kind == TEDIT_STARTUP_DEVICE);
     free(options);
-    tuicon_serial_init(&serial);
-    tuicon_serial_config_default(&config);
-    CHECK(tuicon_serial_config_valid(&config));
+    tedit_serial_init(&serial);
+    tedit_serial_config_default(&config);
+    CHECK(tedit_serial_config_valid(&config));
     config.baud_rate = 250000U;
-    CHECK(tuicon_serial_config_valid(&config));
-    config.parity = (TuiconParity)-1;
-    CHECK(!tuicon_serial_config_valid(&config));
-    tuicon_serial_config_default(&config);
-    CHECK(!tuicon_serial_open(&serial, "COM1/file", &config, error, sizeof(error)) && serial.fd == -1);
+    CHECK(tedit_serial_config_valid(&config));
+    config.parity = (TeditParity)-1;
+    CHECK(!tedit_serial_config_valid(&config));
+    tedit_serial_config_default(&config);
+    CHECK(!tedit_serial_open(&serial, "COM1/file", &config, error, sizeof(error)) && serial.fd == -1);
     {
         uint8_t *full = calloc(1U, serial.tx.capacity);
-        CHECK(full != NULL && tuicon_serial_queue(&serial, full, serial.tx.capacity));
-        CHECK(!tuicon_serial_queue(&serial, (const uint8_t *)"x", 1U));
+        CHECK(full != NULL && tedit_serial_queue(&serial, full, serial.tx.capacity));
+        CHECK(!tedit_serial_queue(&serial, (const uint8_t *)"x", 1U));
         free(full);
     }
-    tuicon_serial_destroy(&serial);
+    tedit_serial_destroy(&serial);
     return true;
 }
 
-static bool console_key(WORD key, wchar_t character, DWORD modifiers, TuiconKey expected, int control) {
+static bool console_key(WORD key, wchar_t character, DWORD modifiers, TeditKey expected, int control) {
     INPUT_RECORD record = { .EventType = KEY_EVENT };
     DWORD written;
     uint8_t bytes[128];
-    TuiconInputDecoder decoder;
-    TuiconInputEvent event;
+    TeditInputDecoder decoder;
+    TeditInputEvent event;
     ssize_t count;
     record.Event.KeyEvent.bKeyDown = TRUE;
     record.Event.KeyEvent.wRepeatCount = 1U;
@@ -116,17 +116,17 @@ static bool console_key(WORD key, wchar_t character, DWORD modifiers, TuiconKey 
     record.Event.KeyEvent.uChar.UnicodeChar = character;
     record.Event.KeyEvent.dwControlKeyState = modifiers;
     CHECK(WriteConsoleInputW(GetStdHandle(STD_INPUT_HANDLE), &record, 1U, &written) && written == 1U);
-    count = tuicon_windows_read_input(bytes, sizeof(bytes));
+    count = tedit_windows_read_input(bytes, sizeof(bytes));
     CHECK(count > 0);
-    tuicon_input_init(&decoder);
-    tuicon_input_feed(&decoder, bytes, (size_t)count);
-    CHECK(tuicon_input_next(&decoder, &event));
+    tedit_input_init(&decoder);
+    tedit_input_feed(&decoder, bytes, (size_t)count);
+    CHECK(tedit_input_next(&decoder, &event));
     CHECK(event.key == expected);
-    if (expected == TUICON_KEY_CONTROL) CHECK(event.control == control);
+    if (expected == TEDIT_KEY_CONTROL) CHECK(event.control == control);
     return true;
 }
 static bool test_console_child(void) {
-    TuiconTerminal terminal;
+    TeditTerminal terminal;
     DWORD input_mode, output_mode, restored;
     UINT input_cp = GetConsoleCP(), output_cp = GetConsoleOutputCP();
     CONSOLE_CURSOR_INFO cursor_before, cursor_after;
@@ -134,42 +134,42 @@ static bool test_console_child(void) {
     HANDLE input = GetStdHandle(STD_INPUT_HANDLE), output = GetStdHandle(STD_OUTPUT_HANDLE);
     CHECK(GetConsoleMode(input, &input_mode) && GetConsoleMode(output, &output_mode));
     CHECK(GetConsoleCursorInfo(output, &cursor_before));
-    CHECK(tuicon_terminal_start(&terminal, 0, 1, error, sizeof(error)));
+    CHECK(tedit_terminal_start(&terminal, 0, 1, error, sizeof(error)));
     CHECK(FlushConsoleInputBuffer(input));
-    CHECK(console_key('Q', 17, LEFT_CTRL_PRESSED, TUICON_KEY_CONTROL, 17));
-    CHECK(console_key(VK_SPACE, 0, LEFT_CTRL_PRESSED, TUICON_KEY_CONTROL, 0));
-    CHECK(console_key(VK_BACK, 8, 0U, TUICON_KEY_BACKSPACE, 0));
-    CHECK(console_key(VK_TAB, 9, SHIFT_PRESSED, TUICON_KEY_SHIFT_TAB, 0));
-    CHECK(console_key(VK_PRIOR, 0, 0U, TUICON_KEY_PAGE_UP, 0));
-    CHECK(console_key(VK_NEXT, 0, 0U, TUICON_KEY_PAGE_DOWN, 0));
-    CHECK(console_key(VK_F1, 0, 0U, TUICON_KEY_F1, 0));
+    CHECK(console_key('Q', 17, LEFT_CTRL_PRESSED, TEDIT_KEY_CONTROL, 17));
+    CHECK(console_key(VK_SPACE, 0, LEFT_CTRL_PRESSED, TEDIT_KEY_CONTROL, 0));
+    CHECK(console_key(VK_BACK, 8, 0U, TEDIT_KEY_BACKSPACE, 0));
+    CHECK(console_key(VK_TAB, 9, SHIFT_PRESSED, TEDIT_KEY_SHIFT_TAB, 0));
+    CHECK(console_key(VK_PRIOR, 0, 0U, TEDIT_KEY_PAGE_UP, 0));
+    CHECK(console_key(VK_NEXT, 0, 0U, TEDIT_KEY_PAGE_DOWN, 0));
+    CHECK(console_key(VK_F1, 0, 0U, TEDIT_KEY_F1, 0));
     {
         INPUT_RECORD wheel = { .EventType = MOUSE_EVENT };
         DWORD written;
         uint8_t bytes[128];
-        TuiconInputDecoder decoder;
-        TuiconInputEvent event;
+        TeditInputDecoder decoder;
+        TeditInputEvent event;
         ssize_t count;
         wheel.Event.MouseEvent.dwEventFlags = MOUSE_WHEELED;
         wheel.Event.MouseEvent.dwButtonState = (DWORD)(60U << 16U);
         wheel.Event.MouseEvent.dwMousePosition = (COORD){10, 10};
         CHECK(WriteConsoleInputW(input, &wheel, 1U, &written));
-        CHECK(tuicon_windows_read_input(bytes, sizeof(bytes)) == 0);
-        CHECK(!tuicon_windows_input_ready());
+        CHECK(tedit_windows_read_input(bytes, sizeof(bytes)) == 0);
+        CHECK(!tedit_windows_input_ready());
         CHECK(WriteConsoleInputW(input, &wheel, 1U, &written));
-        count = tuicon_windows_read_input(bytes, sizeof(bytes));
+        count = tedit_windows_read_input(bytes, sizeof(bytes));
         CHECK(count > 0);
-        tuicon_input_init(&decoder);
-        tuicon_input_feed(&decoder, bytes, (size_t)count);
-        CHECK(tuicon_input_next(&decoder, &event) && event.mouse_wheel && event.mouse_button == 0);
+        tedit_input_init(&decoder);
+        tedit_input_feed(&decoder, bytes, (size_t)count);
+        CHECK(tedit_input_next(&decoder, &event) && event.mouse_wheel && event.mouse_button == 0);
     }
     {
         static const char paste[] = "\033[200~x\033[201~";
-        TuiconInputDecoder decoder;
-        TuiconInputEvent event;
+        TeditInputDecoder decoder;
+        TeditInputEvent event;
         size_t index;
         bool found = false;
-        tuicon_input_init(&decoder);
+        tedit_input_init(&decoder);
         for (index = 0U; index < sizeof(paste) - 1U; index++) {
             INPUT_RECORD record = { .EventType = KEY_EVENT };
             uint8_t bytes[128];
@@ -179,17 +179,17 @@ static bool test_console_child(void) {
             record.Event.KeyEvent.wRepeatCount = 1U;
             record.Event.KeyEvent.uChar.UnicodeChar = (wchar_t)paste[index];
             CHECK(WriteConsoleInputW(input, &record, 1U, &written));
-            count = tuicon_windows_read_input(bytes, sizeof(bytes));
+            count = tedit_windows_read_input(bytes, sizeof(bytes));
             CHECK(count > 0);
-            tuicon_input_feed(&decoder, bytes, (size_t)count);
-            while (tuicon_input_next(&decoder, &event)) {
-                if (event.key == TUICON_KEY_PASTE && event.byte == 'x') found = true;
+            tedit_input_feed(&decoder, bytes, (size_t)count);
+            while (tedit_input_next(&decoder, &event)) {
+                if (event.key == TEDIT_KEY_PASTE && event.byte == 'x') found = true;
             }
         }
         CHECK(found);
     }
-    tuicon_terminal_restore(&terminal);
-    tuicon_terminal_restore(&terminal);
+    tedit_terminal_restore(&terminal);
+    tedit_terminal_restore(&terminal);
     CHECK(GetConsoleMode(input, &restored) && restored == input_mode);
     CHECK(GetConsoleMode(output, &restored) && restored == output_mode);
     CHECK(GetConsoleCP() == input_cp && GetConsoleOutputCP() == output_cp);

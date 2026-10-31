@@ -1,3 +1,3 @@
-#include "tuicon/event.h"
+#include "tedit/event.h"
 
 /* poll-driven orchestration intentionally lives in app.c while this public event boundary remains small. */

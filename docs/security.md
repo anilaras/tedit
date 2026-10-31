@@ -18,7 +18,7 @@ always remains the fallback.
 
 File saves use a temporary file in the target directory, complete writes,
 `fsync()`, mode preservation, atomic `rename()`, and directory `fsync()`.
-TUICON records device/inode/mtime/size and requires an explicit decision if the
+TEDIT records device/inode/mtime/size and requires an explicit decision if the
 file changed. Symlink paths are resolved to their canonical regular-file target
 before opening and the symlink itself is not replaced.
 
@@ -51,7 +51,7 @@ loader, persistent plugin trust store, and external process helpers.
 
 ## Child processes
 
-TUICON does not call `system()`, `popen()`, or a command shell. Optional
+TEDIT does not call `system()`, `popen()`, or a command shell. Optional
 clipboard helpers and linters are launched with `fork()` plus `execvp()` and
 fixed argument arrays. Pipes are nonblocking and handled by the main `poll()`
 loop.
@@ -63,10 +63,10 @@ available without them.
 ## Native syntax plugins
 
 Native `.so` plugins execute arbitrary code with the user's privileges inside
-TUICON. They are loaded only from an explicit `--syntax-plugin` path or an
+TEDIT. They are loaded only from an explicit `--syntax-plugin` path or an
 explicit file chosen through Editor Settings on first approval; directories
 are never scanned.
-Before `dlopen(RTLD_NOW | RTLD_LOCAL)`, TUICON shows the canonical path and
+Before `dlopen(RTLD_NOW | RTLD_LOCAL)`, TEDIT shows the canonical path and
 exact device/inode/size/mtime identity and asks:
 
 - Trust Once
@@ -75,13 +75,13 @@ exact device/inode/size/mtime identity and asks:
 
 Trust Once lasts only for the current process. Always stores the exact approval
 mode `0600` under
-`$XDG_CONFIG_HOME/tuicon/trusted-plugins` or
-`$HOME/.config/tuicon/trusted-plugins`, and stores the canonical auto-load path
+`$XDG_CONFIG_HOME/tedit/trusted-plugins` or
+`$HOME/.config/tedit/trusted-plugins`, and stores the canonical auto-load path
 in the private `enabled-plugins` file beside it. Both files are written through
-a mode `0600` temporary file, `fsync`, and atomic rename; the containing TUICON
+a mode `0600` temporary file, `fsync`, and atomic rename; the containing TEDIT
 configuration directory must be private and owned by the current user.
 
-At every startup, TUICON reads only those explicitly registered paths and
+At every startup, TEDIT reads only those explicitly registered paths and
 rechecks the complete current identity before `dlopen`. Missing, moved,
 rebuilt, replaced, or otherwise changed plugins are skipped and require a new
 manual approval. There is no plugin-directory discovery or wildcard loading.
@@ -94,5 +94,5 @@ Signal handlers only set flags. Controlled cleanup happens in normal code and
 restores saved termios state, mouse mode, bracketed paste mode, physical cursor,
 and alternate-screen state. Cleanup functions are idempotent.
 
-Do not run TUICON as root to bypass serial permissions. Grant the normal user
+Do not run TEDIT as root to bypass serial permissions. Grant the normal user
 the minimum device access appropriate for the operating system.

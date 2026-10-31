@@ -17,7 +17,7 @@ command.
 Pass a definition explicitly with:
 
 ```sh
-tuicon --syntax-definition ./rust.tuicon-syntax source.rs
+tedit --syntax-definition ./rust.tedit-syntax source.rs
 ```
 
 The format is UTF-8 key/value data:
@@ -44,8 +44,8 @@ Lists are comma- or whitespace-separated. Files are capped at 256 KiB; IDs,
 metadata, delimiters, list sizes, UTF-8 validity, unknown fields, and paired
 block-comment delimiters are validated.
 
-Definitions can also be loaded while TUICON is running: open Editor Settings,
-choose “Load declarative syntax definition”, and select a `.tuicon-syntax`
+Definitions can also be loaded while TEDIT is running: open Editor Settings,
+choose “Load declarative syntax definition”, and select a `.tedit-syntax`
 file in the internal browser. A valid definition becomes available to all text
 tabs for the current process and is selected for the initiating tab.
 
@@ -54,37 +54,37 @@ tabs for the current process and is selected for the initiating tab.
 A native plugin exports:
 
 ```c
-const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void);
+const TeditSyntaxPluginDescriptorV1 *tedit_syntax_plugin_v1(void);
 ```
 
-Use `include/tuicon/syntax_plugin.h` as the ABI definition. The descriptor sets
+Use `include/tedit/syntax_plugin.h` as the ABI definition. The descriptor sets
 `abi_version`, `struct_size`, ID/name/match metadata, `max_line_bytes`, and a
 bounded line tokenizer. Tokenizer state is a `uint64_t`; spans use byte offsets
-into the supplied line and `TuiconSyntaxStyle`.
+into the supplied line and `TeditSyntaxStyle`.
 
 Native plugins run arbitrary code. See [security](security.md) before enabling
 one. ABI availability can be disabled at build time with `DLOPEN=0`.
 
 The Editor Settings “Load native syntax plugin” entry opens the internal file
-browser for an explicit `.so`. TUICON inspects the canonical regular file and
+browser for an explicit `.so`. TEDIT inspects the canonical regular file and
 shows an in-application Trust Once / Always / Cancel warning before `dlopen`.
 Trust Once applies only to the current process. Always stores both the exact
-file identity and its canonical path; TUICON automatically loads that plugin
+file identity and its canonical path; TEDIT automatically loads that plugin
 on later starts before opening startup documents. The CLI option is not needed
 again.
 
 Persistent plugin paths are stored in
-`$XDG_CONFIG_HOME/tuicon/enabled-plugins`, falling back to
-`$HOME/.config/tuicon/enabled-plugins`. TUICON still never scans a plugin
+`$XDG_CONFIG_HOME/tedit/enabled-plugins`, falling back to
+`$HOME/.config/tedit/enabled-plugins`. TEDIT still never scans a plugin
 directory. Every automatic load rechecks the separately stored device, inode,
 size, modification time, and canonical path. A missing, moved, rebuilt, or
 replaced plugin is skipped and must be selected and approved again. A plugin
 already loaded from a path cannot be replaced in the running process; restart
-TUICON before approving a changed build at that same path.
+TEDIT before approving a changed build at that same path.
 
 ### Bundled syntax plugins
 
-TUICON includes optional HTML, JavaScript, and CSS ABI v1 plugins. The HTML
+TEDIT includes optional HTML, JavaScript, and CSS ABI v1 plugins. The HTML
 plugin incrementally switches lexer state at `<script>` and `<style>`
 boundaries, so JavaScript and CSS are highlighted even when both languages are
 mixed with HTML on the same line or continue across multiple lines. The same
@@ -95,21 +95,21 @@ instructions, and raw/RCDATA element boundaries.
 
 ```sh
 make plugins
-./build/debug/tuicon \
-  --syntax-plugin "$PWD/build/plugins/tuicon-html-syntax.so" \
+./build/debug/tedit \
+  --syntax-plugin "$PWD/build/plugins/tedit-html-syntax.so" \
   index.html
 ```
 
 For standalone JavaScript and CSS files, load
-`tuicon-javascript-syntax.so` and `tuicon-css-syntax.so`.
-`tuicon-php-syntax.so` highlights PHP embedded in HTML, attributes, CSS, and
-JavaScript regions. `tuicon-twig-syntax.so` highlights Twig expressions,
+`tedit-javascript-syntax.so` and `tedit-css-syntax.so`.
+`tedit-php-syntax.so` highlights PHP embedded in HTML, attributes, CSS, and
+JavaScript regions. `tedit-twig-syntax.so` highlights Twig expressions,
 statements, and comments while retaining the surrounding HTML/CSS/JavaScript
-lexer state. `tuicon-bash-syntax.so` provides incremental shell highlighting,
+lexer state. `tedit-bash-syntax.so` provides incremental shell highlighting,
 including multiline quoted strings and heredocs.
 
 Use `make install-plugins` to install all bundled plugins under
-`$PREFIX/lib/tuicon/plugins`; the individual `install-html-plugin`,
+`$PREFIX/lib/tedit/plugins`; the individual `install-html-plugin`,
 `install-javascript-plugin`, `install-css-plugin`, `install-bash-plugin`,
 `install-php-plugin`, and `install-twig-plugin` targets are also available.
 Installation does not make a plugin trusted or enable directory scanning; each
@@ -123,10 +123,10 @@ subsequent starts.
 Python indentation/dedent, mismatched delimiters, and unterminated strings or
 comments. Delimiters inside recognized strings/comments are ignored. Markdown
 skips these code-oriented checks because its punctuation and trailing spaces
-can be meaningful; TUICON does not currently invoke an external Markdown
+can be meaningful; TEDIT does not currently invoke an external Markdown
 linter.
 
-If available, TUICON then executes Clang/cc/GCC for C/C++ or Ruff/Pyflakes for
+If available, TEDIT then executes Clang/cc/GCC for C/C++ or Ruff/Pyflakes for
 Python against a mode-0600 snapshot. It never executes the source or invokes a
 shell. Output is capped at 1 MiB and runtime at 10 seconds. Diagnostics carry
 severity, line, and column and are keyboard/mouse navigable. Editing the buffer

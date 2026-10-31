@@ -1,6 +1,6 @@
-build/debug/file.o: src/file.c include/tuicon/file.h \
- include/tuicon/document.h include/tuicon/unicode.h include/tuicon/util.h
-include/tuicon/file.h:
-include/tuicon/document.h:
-include/tuicon/unicode.h:
-include/tuicon/util.h:
+build/debug/file.o: src/file.c include/tedit/file.h \
+ include/tedit/document.h include/tedit/unicode.h include/tedit/util.h
+include/tedit/file.h:
+include/tedit/document.h:
+include/tedit/unicode.h:
+include/tedit/util.h:

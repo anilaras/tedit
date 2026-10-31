@@ -1,5 +1,6 @@
-build/debug/lint.o: src/lint.c include/tuicon/lint.h \
- include/tuicon/document.h include/tuicon/syntax.h
-include/tuicon/lint.h:
-include/tuicon/document.h:
-include/tuicon/syntax.h:
+build/debug/lint.o: src/lint.c include/tedit/lint.h \
+ include/tedit/document.h include/tedit/syntax.h include/tedit/poll.h
+include/tedit/lint.h:
+include/tedit/document.h:
+include/tedit/syntax.h:
+include/tedit/poll.h:

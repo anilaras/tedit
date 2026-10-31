@@ -4,15 +4,15 @@
 #include <string.h>
 
 bool test_windows_pty(void);
-typedef struct TuiconTestCapture {
+typedef struct TeditTestCapture {
     HANDLE pipe;
     HANDLE ready;
     char bytes[1024U * 1024U];
     size_t length;
-} TuiconTestCapture;
+} TeditTestCapture;
 
 static DWORD WINAPI capture_output(void *context) {
-    TuiconTestCapture *capture = context;
+    TeditTestCapture *capture = context;
     char buffer[4096];
     DWORD count;
     while (ReadFile(capture->pipe, buffer, sizeof(buffer), &count, NULL) && count > 0U) {
@@ -25,7 +25,7 @@ static DWORD WINAPI capture_output(void *context) {
     }
     return 0U;
 }
-static bool captured_text(const TuiconTestCapture *capture, const char *expected) {
+static bool captured_text(const TeditTestCapture *capture, const char *expected) {
     char text[256];
     size_t used = 0U, index;
     enum { PLAIN, ESCAPE, CSI } state = PLAIN;
@@ -51,8 +51,8 @@ bool test_windows_pty(void) {
     STARTUPINFOEXW startup;
     PROCESS_INFORMATION process = { 0 };
     SIZE_T attribute_size = 0U;
-    TuiconTestCapture *capture = calloc(1U, sizeof(*capture));
-    wchar_t command[] = L"build\\windows-native\\test\\tuicon.exe";
+    TeditTestCapture *capture = calloc(1U, sizeof(*capture));
+    wchar_t command[] = L"build\\windows-native\\test\\tedit.exe";
     DWORD count, exit_code = 1U;
     bool ok = false, attributes_ready = false;
     HRESULT result;

@@ -1,4 +1,4 @@
-#include "tuicon/syntax_plugin.h"
+#include "tedit/syntax_plugin.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -7,10 +7,10 @@
 
 bool test_html_syntax_plugin(void);
 
-#if TUICON_HAVE_DLOPEN
+#if TEDIT_HAVE_DLOPEN
 static bool html_test_has_style(
-    const uint8_t *line, const TuiconSyntaxSpan *spans, size_t span_count,
-    const char *text, TuiconSyntaxStyle style) {
+    const uint8_t *line, const TeditSyntaxSpan *spans, size_t span_count,
+    const char *text, TeditSyntaxStyle style) {
     const char *found = strstr((const char *)line, text);
     size_t offset, length, index;
     if (found == NULL) return false;
@@ -29,16 +29,16 @@ static bool html_test_has_style(
 }
 
 static bool html_test_tokenize(
-    const TuiconSyntaxPlugin *plugin, const uint8_t *line, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
-    return tuicon_syntax_plugin_tokenize(
+    const TeditSyntaxPlugin *plugin, const uint8_t *line, uint64_t *state,
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    return tedit_syntax_plugin_tokenize(
         plugin, line, strlen((const char *)line), state, spans,
         span_capacity, span_count);
 }
 
 static bool html_test_stress(
-    const TuiconSyntaxPlugin *plugin, uint32_t seed) {
-    TuiconSyntaxSpan spans[64];
+    const TeditSyntaxPlugin *plugin, uint32_t seed) {
+    TeditSyntaxSpan spans[64];
     uint8_t random_line[256];
     uint32_t random = seed;
     size_t iteration;
@@ -60,7 +60,7 @@ static bool html_test_stress(
                 (uint64_t)(random ^ 0xa5a5a5a5U);
         capacity = (size_t)(random %
                    (uint32_t)(sizeof(spans) / sizeof(spans[0]) + 1U));
-        if (!tuicon_syntax_plugin_tokenize(
+        if (!tedit_syntax_plugin_tokenize(
                 plugin, random_line, length, &state, spans,
                 capacity, &count) ||
             count > capacity) {
@@ -81,7 +81,7 @@ static bool html_test_stress(
 #endif
 
 bool test_html_syntax_plugin(void) {
-#if TUICON_HAVE_DLOPEN
+#if TEDIT_HAVE_DLOPEN
     static const uint8_t doctype[] = "<!DOCTYPE html>";
     static const uint8_t markup[] =
         "<div class=\"hero\" data-id=42>&amp; Hi</div><!-- open";
@@ -127,25 +127,25 @@ bool test_html_syntax_plugin(void) {
     static const uint8_t cdata_end[] = "second]]><em>x</em>";
     static const uint8_t processing_start[] = "<?xml version=\"1.0\"";
     static const uint8_t processing_end[] = "?><html>";
-    TuiconSyntaxPlugin plugin;
-    TuiconSyntaxSpan spans[64];
+    TeditSyntaxPlugin plugin;
+    TeditSyntaxSpan spans[64];
     char error[160];
     uint64_t state = 0U;
     size_t count = 0U;
     bool ok = false;
     memset(&plugin, 0, sizeof(plugin));
-    if (!tuicon_syntax_plugin_load(
-            "build/plugins/tuicon-html-syntax.so", &plugin,
+    if (!tedit_syntax_plugin_load(
+            "build/plugins/tedit-html-syntax.so", &plugin,
             error, sizeof(error)) ||
         strcmp(plugin.id, "html") != 0 ||
         strcmp(plugin.name, "HTML") != 0 ||
-        !tuicon_syntax_plugin_matches(
+        !tedit_syntax_plugin_matches(
             &plugin, "/tmp/index.html", NULL, 0U) ||
-        !tuicon_syntax_plugin_matches(
+        !tedit_syntax_plugin_matches(
             &plugin, "/tmp/page.xhtml", NULL, 0U) ||
-        !tuicon_syntax_plugin_matches(
+        !tedit_syntax_plugin_matches(
             &plugin, "/tmp/INDEX.HTML", NULL, 0U) ||
-        tuicon_syntax_plugin_matches(
+        tedit_syntax_plugin_matches(
             &plugin, "/tmp/index.txt", NULL, 0U)) {
         goto done;
     }
@@ -156,7 +156,7 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             doctype, spans, count, "<!DOCTYPE html>",
-            TUICON_SYNTAX_PREPROCESSOR)) {
+            TEDIT_SYNTAX_PREPROCESSOR)) {
         goto done;
     }
 
@@ -165,18 +165,18 @@ bool test_html_syntax_plugin(void) {
             sizeof(spans) / sizeof(spans[0]), &count) ||
         state == 0U ||
         !html_test_has_style(
-            markup, spans, count, "div", TUICON_SYNTAX_KEYWORD) ||
+            markup, spans, count, "div", TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
-            markup, spans, count, "class", TUICON_SYNTAX_TYPE) ||
+            markup, spans, count, "class", TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
-            markup, spans, count, "\"hero\"", TUICON_SYNTAX_STRING) ||
+            markup, spans, count, "\"hero\"", TEDIT_SYNTAX_STRING) ||
         !html_test_has_style(
-            markup, spans, count, "42", TUICON_SYNTAX_STRING) ||
+            markup, spans, count, "42", TEDIT_SYNTAX_STRING) ||
         !html_test_has_style(
-            markup, spans, count, "&amp;", TUICON_SYNTAX_BUILTIN) ||
+            markup, spans, count, "&amp;", TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             markup, spans, count, "<!-- open",
-            TUICON_SYNTAX_COMMENT)) {
+            TEDIT_SYNTAX_COMMENT)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -185,11 +185,11 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             comment_end, spans, count, "continued -->",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_has_style(
-            comment_end, spans, count, "br", TUICON_SYNTAX_KEYWORD) ||
+            comment_end, spans, count, "br", TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
-            comment_end, spans, count, "disabled", TUICON_SYNTAX_TYPE)) {
+            comment_end, spans, count, "disabled", TEDIT_SYNTAX_TYPE)) {
         goto done;
     }
 
@@ -199,10 +199,10 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             attribute_start, spans, count, "title",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             attribute_start, spans, count, "\"first",
-            TUICON_SYNTAX_STRING)) {
+            TEDIT_SYNTAX_STRING)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -211,13 +211,13 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             attribute_end, spans, count, "second\"",
-            TUICON_SYNTAX_STRING) ||
+            TEDIT_SYNTAX_STRING) ||
         !html_test_has_style(
             attribute_end, spans, count, "href",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             attribute_end, spans, count, "/docs/start",
-            TUICON_SYNTAX_STRING)) {
+            TEDIT_SYNTAX_STRING)) {
         goto done;
     }
 
@@ -227,10 +227,10 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             script_start, spans, count, "script",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         html_test_has_style(
             script_start, spans, count, "div",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -239,18 +239,18 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             script_end, spans, count, "const",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             script_end, spans, count, "1",
-            TUICON_SYNTAX_NUMBER) ||
+            TEDIT_SYNTAX_NUMBER) ||
         !html_test_has_style(
             script_end, spans, count, "script",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
-            script_end, spans, count, "p", TUICON_SYNTAX_KEYWORD) ||
+            script_end, spans, count, "p", TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             script_end, spans, count, "&amp;",
-            TUICON_SYNTAX_BUILTIN)) {
+            TEDIT_SYNTAX_BUILTIN)) {
         goto done;
     }
 
@@ -260,7 +260,7 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             script_comment_start, spans, count,
-            "/* JavaScript starts here", TUICON_SYNTAX_COMMENT)) {
+            "/* JavaScript starts here", TEDIT_SYNTAX_COMMENT)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -269,13 +269,13 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             script_comment_end, spans, count, "and ends here */",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_has_style(
             script_comment_end, spans, count, "const",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             script_comment_end, spans, count, "true",
-            TUICON_SYNTAX_BUILTIN)) {
+            TEDIT_SYNTAX_BUILTIN)) {
         goto done;
     }
 
@@ -285,19 +285,19 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             style_start, spans, count, ".card",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             style_start, spans, count, "color",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             style_start, spans, count, "#fff",
-            TUICON_SYNTAX_NUMBER) ||
+            TEDIT_SYNTAX_NUMBER) ||
         !html_test_has_style(
             style_start, spans, count, "grid",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             style_start, spans, count, "/* CSS starts",
-            TUICON_SYNTAX_COMMENT)) {
+            TEDIT_SYNTAX_COMMENT)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -306,16 +306,16 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             style_end, spans, count, "and ends */",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_has_style(
             style_end, spans, count, "margin",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             style_end, spans, count, "1.5rem",
-            TUICON_SYNTAX_NUMBER) ||
+            TEDIT_SYNTAX_NUMBER) ||
         !html_test_has_style(
             style_end, spans, count, "section",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
 
@@ -325,22 +325,22 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             mixed_web, spans, count, "#app",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             mixed_web, spans, count, "flex",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             mixed_web, spans, count, "const",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             mixed_web, spans, count, "42",
-            TUICON_SYNTAX_NUMBER) ||
+            TEDIT_SYNTAX_NUMBER) ||
         !html_test_has_style(
             mixed_web, spans, count, "console",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             mixed_web, spans, count, "`ready`",
-            TUICON_SYNTAX_STRING)) {
+            TEDIT_SYNTAX_STRING)) {
         goto done;
     }
 
@@ -350,22 +350,22 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             inline_web, spans, count, "color",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             inline_web, spans, count, "#fff",
-            TUICON_SYNTAX_NUMBER) ||
+            TEDIT_SYNTAX_NUMBER) ||
         !html_test_has_style(
             inline_web, spans, count, "grid",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             inline_web, spans, count, "const",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             inline_web, spans, count, "true",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             inline_web, spans, count, "return",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
 
@@ -375,26 +375,26 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             inline_style_start, spans, count, "color",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             inline_style_start, spans, count, "/* inline CSS",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_tokenize(
             &plugin, inline_style_end, &state, spans,
             sizeof(spans) / sizeof(spans[0]), &count) ||
         state != 0U ||
         !html_test_has_style(
             inline_style_end, spans, count, "continues */",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_has_style(
             inline_style_end, spans, count, "display",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             inline_style_end, spans, count, "flex",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             inline_style_end, spans, count, "return",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
 
@@ -404,7 +404,7 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             cdata_start, spans, count, "<![CDATA[first",
-            TUICON_SYNTAX_STRING)) {
+            TEDIT_SYNTAX_STRING)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -413,10 +413,10 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             cdata_end, spans, count, "second]]>",
-            TUICON_SYNTAX_STRING) ||
+            TEDIT_SYNTAX_STRING) ||
         !html_test_has_style(
             cdata_end, spans, count, "em",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
 
@@ -426,7 +426,7 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             processing_start, spans, count, "<?xml version=\"1.0\"",
-            TUICON_SYNTAX_PREPROCESSOR)) {
+            TEDIT_SYNTAX_PREPROCESSOR)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -435,25 +435,25 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             processing_end, spans, count, "?>",
-            TUICON_SYNTAX_PREPROCESSOR) ||
+            TEDIT_SYNTAX_PREPROCESSOR) ||
         !html_test_has_style(
             processing_end, spans, count, "html",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
 
     if (!html_test_stress(&plugin, 0x48544d4cU)) goto done;
 
-    tuicon_syntax_plugin_unload(&plugin);
+    tedit_syntax_plugin_unload(&plugin);
     memset(&plugin, 0, sizeof(plugin));
     state = 0U;
-    if (!tuicon_syntax_plugin_load(
-            "build/plugins/tuicon-javascript-syntax.so", &plugin,
+    if (!tedit_syntax_plugin_load(
+            "build/plugins/tedit-javascript-syntax.so", &plugin,
             error, sizeof(error)) ||
         strcmp(plugin.id, "javascript") != 0 ||
-        !tuicon_syntax_plugin_matches(
+        !tedit_syntax_plugin_matches(
             &plugin, "/tmp/application.js", NULL, 0U) ||
-        tuicon_syntax_plugin_matches(
+        tedit_syntax_plugin_matches(
             &plugin, "/tmp/application.css", NULL, 0U) ||
         !html_test_tokenize(
             &plugin, javascript_line, &state, spans,
@@ -461,16 +461,16 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             javascript_line, spans, count, "const",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             javascript_line, spans, count, "\"web\"",
-            TUICON_SYNTAX_STRING) ||
+            TEDIT_SYNTAX_STRING) ||
         !html_test_has_style(
             javascript_line, spans, count, "console",
-            TUICON_SYNTAX_BUILTIN) ||
+            TEDIT_SYNTAX_BUILTIN) ||
         !html_test_has_style(
             javascript_line, spans, count, "// note",
-            TUICON_SYNTAX_COMMENT)) {
+            TEDIT_SYNTAX_COMMENT)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -479,31 +479,31 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             javascript_template_start, spans, count, "`first",
-            TUICON_SYNTAX_STRING) ||
+            TEDIT_SYNTAX_STRING) ||
         !html_test_tokenize(
             &plugin, javascript_template_end, &state, spans,
             sizeof(spans) / sizeof(spans[0]), &count) ||
         state != 0U ||
         !html_test_has_style(
             javascript_template_end, spans, count, "second`",
-            TUICON_SYNTAX_STRING) ||
+            TEDIT_SYNTAX_STRING) ||
         !html_test_has_style(
             javascript_template_end, spans, count, "return",
-            TUICON_SYNTAX_KEYWORD)) {
+            TEDIT_SYNTAX_KEYWORD)) {
         goto done;
     }
     if (!html_test_stress(&plugin, 0x4a415641U)) goto done;
 
-    tuicon_syntax_plugin_unload(&plugin);
+    tedit_syntax_plugin_unload(&plugin);
     memset(&plugin, 0, sizeof(plugin));
     state = 0U;
-    if (!tuicon_syntax_plugin_load(
-            "build/plugins/tuicon-css-syntax.so", &plugin,
+    if (!tedit_syntax_plugin_load(
+            "build/plugins/tedit-css-syntax.so", &plugin,
             error, sizeof(error)) ||
         strcmp(plugin.id, "css") != 0 ||
-        !tuicon_syntax_plugin_matches(
+        !tedit_syntax_plugin_matches(
             &plugin, "/tmp/application.css", NULL, 0U) ||
-        tuicon_syntax_plugin_matches(
+        tedit_syntax_plugin_matches(
             &plugin, "/tmp/application.js", NULL, 0U) ||
         !html_test_tokenize(
             &plugin, css_line, &state, spans,
@@ -511,16 +511,16 @@ bool test_html_syntax_plugin(void) {
         state != 0U ||
         !html_test_has_style(
             css_line, spans, count, ".panel",
-            TUICON_SYNTAX_KEYWORD) ||
+            TEDIT_SYNTAX_KEYWORD) ||
         !html_test_has_style(
             css_line, spans, count, "color",
-            TUICON_SYNTAX_TYPE) ||
+            TEDIT_SYNTAX_TYPE) ||
         !html_test_has_style(
             css_line, spans, count, "#12abef",
-            TUICON_SYNTAX_NUMBER) ||
+            TEDIT_SYNTAX_NUMBER) ||
         !html_test_has_style(
             css_line, spans, count, "50%",
-            TUICON_SYNTAX_NUMBER)) {
+            TEDIT_SYNTAX_NUMBER)) {
         goto done;
     }
     if (!html_test_tokenize(
@@ -529,23 +529,23 @@ bool test_html_syntax_plugin(void) {
         state == 0U ||
         !html_test_has_style(
             css_comment_start, spans, count, "/* first",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_tokenize(
             &plugin, css_comment_end, &state, spans,
             sizeof(spans) / sizeof(spans[0]), &count) ||
         state != 0U ||
         !html_test_has_style(
             css_comment_end, spans, count, "second */",
-            TUICON_SYNTAX_COMMENT) ||
+            TEDIT_SYNTAX_COMMENT) ||
         !html_test_has_style(
             css_comment_end, spans, count, "margin",
-            TUICON_SYNTAX_TYPE)) {
+            TEDIT_SYNTAX_TYPE)) {
         goto done;
     }
     if (!html_test_stress(&plugin, 0x43535321U)) goto done;
     ok = true;
 done:
-    tuicon_syntax_plugin_unload(&plugin);
+    tedit_syntax_plugin_unload(&plugin);
     return ok;
 #else
     return true;

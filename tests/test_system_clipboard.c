@@ -1,4 +1,4 @@
-#include "tuicon/system_clipboard.h"
+#include "tedit/system_clipboard.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -31,16 +31,16 @@ static bool clipboard_test_script(const char *path, const char *content) {
     return ok;
 }
 
-static TuiconClipboardProcessResult clipboard_test_wait(
-    TuiconSystemClipboard *clipboard) {
+static TeditClipboardProcessResult clipboard_test_wait(
+    TeditSystemClipboard *clipboard) {
     size_t attempts;
     for (attempts = 0U; attempts < 50U; attempts++) {
         struct pollfd descriptor = {
             .fd = clipboard->fd,
-            .events = tuicon_system_clipboard_events(clipboard),
+            .events = tedit_system_clipboard_events(clipboard),
             .revents = 0
         };
-        TuiconClipboardProcessResult result;
+        TeditClipboardProcessResult result;
         if (descriptor.fd >= 0 && descriptor.events != 0) {
             (void)poll(&descriptor, 1U, 100);
         } else {
@@ -51,15 +51,15 @@ static TuiconClipboardProcessResult clipboard_test_wait(
              */
             (void)poll(NULL, 0U, 10);
         }
-        result = tuicon_system_clipboard_process(clipboard,
+        result = tedit_system_clipboard_process(clipboard,
                                                  descriptor.revents);
-        if (result != TUICON_CLIPBOARD_PROCESS_NONE) return result;
+        if (result != TEDIT_CLIPBOARD_PROCESS_NONE) return result;
     }
-    return TUICON_CLIPBOARD_PROCESS_FAILED;
+    return TEDIT_CLIPBOARD_PROCESS_FAILED;
 }
 
 bool test_system_clipboard(void) {
-    char directory[] = "/tmp/tuicon-clipboard-test-XXXXXX";
+    char directory[] = "/tmp/tedit-clipboard-test-XXXXXX";
     char copy_program[4096] = { 0 }, paste_program[4096] = { 0 };
     char copied_path[4096] = { 0 }, copy_script[8192];
     const char *path_environment = getenv("PATH");
@@ -72,7 +72,7 @@ bool test_system_clipboard(void) {
                           strdup(display_environment) : NULL;
     static const uint8_t copied[] = "internal bytes";
     static const uint8_t pasted[] = "external bytes";
-    TuiconSystemClipboard clipboard;
+    TeditSystemClipboard clipboard;
     const uint8_t *result_data;
     size_t result_length;
     int result, fd = -1;
@@ -91,17 +91,17 @@ bool test_system_clipboard(void) {
         !clipboard_test_script(paste_program,
                                "#!/bin/sh\nprintf 'external bytes'\n") ||
         setenv("PATH", directory, 1) != 0 ||
-        setenv("WAYLAND_DISPLAY", "tuicon-test", 1) != 0 ||
+        setenv("WAYLAND_DISPLAY", "tedit-test", 1) != 0 ||
         unsetenv("DISPLAY") != 0) goto done;
-    tuicon_system_clipboard_init(&clipboard, 1024U);
-    if (!tuicon_system_clipboard_start_copy(&clipboard, copied,
+    tedit_system_clipboard_init(&clipboard, 1024U);
+    if (!tedit_system_clipboard_start_copy(&clipboard, copied,
                                             sizeof(copied) - 1U, false) ||
-        clipboard_test_wait(&clipboard) != TUICON_CLIPBOARD_PROCESS_COMPLETE) {
-        tuicon_system_clipboard_destroy(&clipboard); goto done;
+        clipboard_test_wait(&clipboard) != TEDIT_CLIPBOARD_PROCESS_COMPLETE) {
+        tedit_system_clipboard_destroy(&clipboard); goto done;
     }
     fd = open(copied_path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
-        tuicon_system_clipboard_destroy(&clipboard); goto done;
+        tedit_system_clipboard_destroy(&clipboard); goto done;
     }
     {
         uint8_t data[32];
@@ -109,19 +109,19 @@ bool test_system_clipboard(void) {
         (void)close(fd); fd = -1;
         if (count != (ssize_t)(sizeof(copied) - 1U) ||
             memcmp(data, copied, sizeof(copied) - 1U) != 0) {
-            tuicon_system_clipboard_destroy(&clipboard); goto done;
+            tedit_system_clipboard_destroy(&clipboard); goto done;
         }
     }
-    if (!tuicon_system_clipboard_start_paste(&clipboard) ||
-        clipboard_test_wait(&clipboard) != TUICON_CLIPBOARD_PROCESS_COMPLETE) {
-        tuicon_system_clipboard_destroy(&clipboard); goto done;
+    if (!tedit_system_clipboard_start_paste(&clipboard) ||
+        clipboard_test_wait(&clipboard) != TEDIT_CLIPBOARD_PROCESS_COMPLETE) {
+        tedit_system_clipboard_destroy(&clipboard); goto done;
     }
-    result_data = tuicon_system_clipboard_data(&clipboard, &result_length);
+    result_data = tedit_system_clipboard_data(&clipboard, &result_length);
     if (result_length != sizeof(pasted) - 1U ||
         memcmp(result_data, pasted, result_length) != 0) {
-        tuicon_system_clipboard_destroy(&clipboard); goto done;
+        tedit_system_clipboard_destroy(&clipboard); goto done;
     }
-    tuicon_system_clipboard_destroy(&clipboard);
+    tedit_system_clipboard_destroy(&clipboard);
     ok = true;
 done:
     if (saved_path != NULL) (void)setenv("PATH", saved_path, 1);

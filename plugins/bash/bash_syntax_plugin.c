@@ -1,4 +1,4 @@
-#include "tuicon/syntax_plugin.h"
+#include "tedit/syntax_plugin.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -71,11 +71,11 @@ static bool bash_word_in(const uint8_t *text, size_t length,
 }
 
 static void bash_add_span(
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count,
-    size_t start, size_t length, TuiconSyntaxStyle style) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count,
+    size_t start, size_t length, TeditSyntaxStyle style) {
     if (length == 0U) return;
     if (*span_count > 0U) {
-        TuiconSyntaxSpan *previous = &spans[*span_count - 1U];
+        TeditSyntaxSpan *previous = &spans[*span_count - 1U];
         if (previous->style == style &&
             previous->start + previous->length == start) {
             previous->length += length;
@@ -83,7 +83,7 @@ static void bash_add_span(
         }
     }
     if (*span_count >= span_capacity) return;
-    spans[*span_count] = (TuiconSyntaxSpan){
+    spans[*span_count] = (TeditSyntaxSpan){
         .start = start, .length = length, .style = style
     };
     (*span_count)++;
@@ -101,7 +101,7 @@ static uint32_t bash_hash(const uint8_t *text, size_t length) {
 
 static bool bash_tokenize_heredoc(
     const uint8_t *line, size_t length, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = 0U;
     size_t delimiter_length = (size_t)(
         (*state & BASH_STATE_HEREDOC_LENGTH_MASK) >>
@@ -116,12 +116,12 @@ static bool bash_tokenize_heredoc(
         bash_hash(line + start, delimiter_length) == delimiter_hash) {
         bash_add_span(
             spans, span_capacity, span_count, start, delimiter_length,
-            TUICON_SYNTAX_PREPROCESSOR);
+            TEDIT_SYNTAX_PREPROCESSOR);
         *state = 0U;
     } else {
         bash_add_span(
             spans, span_capacity, span_count, 0U, length,
-            TUICON_SYNTAX_STRING);
+            TEDIT_SYNTAX_STRING);
     }
     return true;
 }
@@ -174,7 +174,7 @@ static void bash_record_heredoc(
 static void bash_tokenize_string(
     const uint8_t *line, size_t length, size_t *offset, uint64_t *state,
     uint8_t quote, BashSyntaxMode mode, bool escapes,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     size_t start = *offset;
     bool escaped = false;
     bool closed = false;
@@ -198,7 +198,7 @@ static void bash_tokenize_string(
         *state, closed ? BASH_MODE_NORMAL : mode);
     bash_add_span(
         spans, span_capacity, span_count, start, *offset - start,
-        TUICON_SYNTAX_STRING);
+        TEDIT_SYNTAX_STRING);
 }
 
 static size_t bash_variable_end(
@@ -247,7 +247,7 @@ static bool bash_operator(uint8_t byte) {
 
 static bool bash_tokenize_line(
     const uint8_t *line, size_t length, uint64_t *state,
-    TuiconSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
+    TeditSyntaxSpan *spans, size_t span_capacity, size_t *span_count) {
     static const char keywords[] =
         "case coproc do done elif else esac fi for function if in select "
         "then time until while";
@@ -309,7 +309,7 @@ static bool bash_tokenize_line(
                 spans, span_capacity, span_count, offset, length - offset,
                 offset == 0U && length > 1U &&
                 line[1U] == (uint8_t)'!' ?
-                TUICON_SYNTAX_PREPROCESSOR : TUICON_SYNTAX_COMMENT);
+                TEDIT_SYNTAX_PREPROCESSOR : TEDIT_SYNTAX_COMMENT);
             offset = length;
             continue;
         }
@@ -336,7 +336,7 @@ static bool bash_tokenize_line(
             size_t end = bash_variable_end(line, length, offset);
             bash_add_span(
                 spans, span_capacity, span_count, offset, end - offset,
-                TUICON_SYNTAX_BUILTIN);
+                TEDIT_SYNTAX_BUILTIN);
             offset = end;
             continue;
         }
@@ -348,24 +348,24 @@ static bool bash_tokenize_line(
             bash_record_heredoc(line, length, &offset, state);
             bash_add_span(
                 spans, span_capacity, span_count, start, offset - start,
-                TUICON_SYNTAX_PREPROCESSOR);
+                TEDIT_SYNTAX_PREPROCESSOR);
             continue;
         }
         if (bash_name_start(byte)) {
-            TuiconSyntaxStyle style = TUICON_SYNTAX_NORMAL;
+            TeditSyntaxStyle style = TEDIT_SYNTAX_NORMAL;
             start = offset;
             offset++;
             while (offset < length && bash_name_byte(line[offset])) offset++;
             if (bash_word_in(line + start, offset - start, keywords)) {
-                style = TUICON_SYNTAX_KEYWORD;
+                style = TEDIT_SYNTAX_KEYWORD;
             } else if (bash_word_in(
                            line + start, offset - start, builtins)) {
-                style = TUICON_SYNTAX_BUILTIN;
+                style = TEDIT_SYNTAX_BUILTIN;
             } else if (offset < length &&
                        line[offset] == (uint8_t)'=') {
-                style = TUICON_SYNTAX_TYPE;
+                style = TEDIT_SYNTAX_TYPE;
             }
-            if (style != TUICON_SYNTAX_NORMAL) {
+            if (style != TEDIT_SYNTAX_NORMAL) {
                 bash_add_span(
                     spans, span_capacity, span_count, start, offset - start,
                     style);
@@ -382,7 +382,7 @@ static bool bash_tokenize_line(
             }
             bash_add_span(
                 spans, span_capacity, span_count, start, offset - start,
-                TUICON_SYNTAX_NUMBER);
+                TEDIT_SYNTAX_NUMBER);
             continue;
         }
         if (bash_operator(byte)) {
@@ -391,7 +391,7 @@ static bool bash_tokenize_line(
             while (offset < length && bash_operator(line[offset])) offset++;
             bash_add_span(
                 spans, span_capacity, span_count, start, offset - start,
-                TUICON_SYNTAX_OPERATOR);
+                TEDIT_SYNTAX_OPERATOR);
             continue;
         }
         offset++;
@@ -399,18 +399,18 @@ static bool bash_tokenize_line(
     return true;
 }
 
-const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void);
+const TeditSyntaxPluginDescriptorV1 *tedit_syntax_plugin_v1(void);
 
-const TuiconSyntaxPluginDescriptorV1 *tuicon_syntax_plugin_v1(void) {
-    static const TuiconSyntaxPluginDescriptorV1 descriptor = {
-        .abi_version = TUICON_SYNTAX_PLUGIN_ABI_V1,
+const TeditSyntaxPluginDescriptorV1 *tedit_syntax_plugin_v1(void) {
+    static const TeditSyntaxPluginDescriptorV1 descriptor = {
+        .abi_version = TEDIT_SYNTAX_PLUGIN_ABI_V1,
         .struct_size = sizeof(descriptor),
         .id = "bash",
         .name = "Bash",
         .extensions = "sh,bash,SH,BASH",
         .filenames = ".bashrc,.bash_profile,.bash_login,.profile",
         .shebang = "sh",
-        .max_line_bytes = TUICON_SYNTAX_PLUGIN_MAX_LINE_BYTES,
+        .max_line_bytes = TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES,
         .tokenize_line = bash_tokenize_line
     };
     return &descriptor;

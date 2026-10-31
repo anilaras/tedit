@@ -1,6 +1,6 @@
-#include "tuicon/action.h"
+#include "tedit/action.h"
 
-const char *tuicon_action_name(TuiconAction action) {
+const char *tedit_action_name(TeditAction action) {
     static const char *const names[ACTION_COUNT] = {
         "none", "quit", "show_help", "close_modal", "focus_next", "focus_previous",
         "connect_toggle", "port_select_next", "port_select_previous", "send", "clear_view",

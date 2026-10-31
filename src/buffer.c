@@ -1,9 +1,9 @@
-#include "tuicon/buffer.h"
+#include "tedit/buffer.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-bool tuicon_buffer_init(TuiconBuffer *buffer, size_t capacity) {
+bool tedit_buffer_init(TeditBuffer *buffer, size_t capacity) {
     if (buffer == NULL || capacity == 0U) return false;
     memset(buffer, 0, sizeof(*buffer));
     buffer->data = malloc(capacity);
@@ -12,13 +12,13 @@ bool tuicon_buffer_init(TuiconBuffer *buffer, size_t capacity) {
     return true;
 }
 
-void tuicon_buffer_destroy(TuiconBuffer *buffer) {
+void tedit_buffer_destroy(TeditBuffer *buffer) {
     if (buffer == NULL) return;
     free(buffer->data);
     memset(buffer, 0, sizeof(*buffer));
 }
 
-size_t tuicon_buffer_write(TuiconBuffer *buffer, const uint8_t *data, size_t length) {
+size_t tedit_buffer_write(TeditBuffer *buffer, const uint8_t *data, size_t length) {
     size_t written = 0U;
     if (buffer == NULL || data == NULL || buffer->data == NULL) return 0U;
     while (written < length && buffer->length < buffer->capacity) {
@@ -30,7 +30,7 @@ size_t tuicon_buffer_write(TuiconBuffer *buffer, const uint8_t *data, size_t len
     return written;
 }
 
-size_t tuicon_buffer_read(TuiconBuffer *buffer, uint8_t *data, size_t length) {
+size_t tedit_buffer_read(TeditBuffer *buffer, uint8_t *data, size_t length) {
     size_t read = 0U;
     if (buffer == NULL || data == NULL || buffer->data == NULL) return 0U;
     while (read < length && buffer->length > 0U) {
@@ -41,7 +41,7 @@ size_t tuicon_buffer_read(TuiconBuffer *buffer, uint8_t *data, size_t length) {
     return read;
 }
 
-size_t tuicon_buffer_peek(const TuiconBuffer *buffer, size_t offset, uint8_t *data, size_t length) {
+size_t tedit_buffer_peek(const TeditBuffer *buffer, size_t offset, uint8_t *data, size_t length) {
     size_t copied = 0U;
     if (buffer == NULL || data == NULL || buffer->data == NULL || offset >= buffer->length) return 0U;
     while (copied < length && offset + copied < buffer->length) {
@@ -52,7 +52,7 @@ size_t tuicon_buffer_peek(const TuiconBuffer *buffer, size_t offset, uint8_t *da
     return copied;
 }
 
-void tuicon_buffer_clear(TuiconBuffer *buffer) {
+void tedit_buffer_clear(TeditBuffer *buffer) {
     if (buffer == NULL) return;
     buffer->head = 0U;
     buffer->length = 0U;

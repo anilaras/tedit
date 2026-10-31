@@ -1,2 +1,2 @@
-build/debug/buffer.o: src/buffer.c include/tuicon/buffer.h
-include/tuicon/buffer.h:
+build/debug/buffer.o: src/buffer.c include/tedit/buffer.h
+include/tedit/buffer.h:

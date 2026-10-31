@@ -1,22 +1,22 @@
-build/release/editor_ui.o: src/editor_ui.c include/tuicon/editor_ui.h \
- include/tuicon/action.h include/tuicon/editor.h \
- include/tuicon/document.h include/tuicon/file.h include/tuicon/lint.h \
- include/tuicon/syntax.h include/tuicon/syntax_plugin.h \
- include/tuicon/input.h include/tuicon/renderer.h include/tuicon/ui.h \
- include/tuicon/serial.h include/tuicon/buffer.h \
- include/tuicon/terminal_emulator.h include/tuicon/unicode.h
-include/tuicon/editor_ui.h:
-include/tuicon/action.h:
-include/tuicon/editor.h:
-include/tuicon/document.h:
-include/tuicon/file.h:
-include/tuicon/lint.h:
-include/tuicon/syntax.h:
-include/tuicon/syntax_plugin.h:
-include/tuicon/input.h:
-include/tuicon/renderer.h:
-include/tuicon/ui.h:
-include/tuicon/serial.h:
-include/tuicon/buffer.h:
-include/tuicon/terminal_emulator.h:
-include/tuicon/unicode.h:
+build/release/editor_ui.o: src/editor_ui.c include/tedit/editor_ui.h \
+ include/tedit/action.h include/tedit/editor.h include/tedit/document.h \
+ include/tedit/file.h include/tedit/lint.h include/tedit/syntax.h \
+ include/tedit/syntax_plugin.h include/tedit/input.h \
+ include/tedit/renderer.h include/tedit/ui.h include/tedit/serial.h \
+ include/tedit/buffer.h include/tedit/terminal_emulator.h \
+ include/tedit/unicode.h
+include/tedit/editor_ui.h:
+include/tedit/action.h:
+include/tedit/editor.h:
+include/tedit/document.h:
+include/tedit/file.h:
+include/tedit/lint.h:
+include/tedit/syntax.h:
+include/tedit/syntax_plugin.h:
+include/tedit/input.h:
+include/tedit/renderer.h:
+include/tedit/ui.h:
+include/tedit/serial.h:
+include/tedit/buffer.h:
+include/tedit/terminal_emulator.h:
+include/tedit/unicode.h:

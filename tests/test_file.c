@@ -1,4 +1,4 @@
-#include "tuicon/file.h"
+#include "tedit/file.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -32,15 +32,15 @@ static bool create_file(const char *path, const uint8_t *data, size_t length) {
     return ok;
 }
 
-static bool document_equals(const TuiconDocument *document, const uint8_t *data, size_t length) {
+static bool document_equals(const TeditDocument *document, const uint8_t *data, size_t length) {
     uint8_t copy[128];
     return length <= sizeof(copy) && document->length == length &&
-           tuicon_document_copy(document, 0U, copy, length) == length &&
+           tedit_document_copy(document, 0U, copy, length) == length &&
            memcmp(copy, data, length) == 0;
 }
 
 bool test_file(void) {
-    char directory[] = "/tmp/tuicon-file-test-XXXXXX";
+    char directory[] = "/tmp/tedit-file-test-XXXXXX";
     char utf8_path[256], utf16_path[256], binary_path[256], new_path[256];
     char symlink_path[256], legacy_path[256], mixed_path[256], bom_path[256];
     char error[256];
@@ -52,11 +52,11 @@ bool test_file(void) {
     static const uint8_t utf8_bom[] = {
         0xefU, 0xbbU, 0xbfU, 'b', 'o', 'm', '\n'
     };
-#if TUICON_HAVE_ICONV
+#if TEDIT_HAVE_ICONV
     static const uint8_t emoji[] = { 0xf0U, 0x9fU, 0x98U, 0x80U };
 #endif
-    TuiconDocument document;
-    TuiconFileInfo info;
+    TeditDocument document;
+    TeditFileInfo info;
     uint8_t mark = (uint8_t)'!';
     bool ok = false;
     if (mkdtemp(directory) == NULL) return false;
@@ -75,75 +75,75 @@ bool test_file(void) {
         !create_file(mixed_path, mixed, sizeof(mixed) - 1U) ||
         !create_file(bom_path, utf8_bom, sizeof(utf8_bom)) ||
         symlink(utf8_path, symlink_path) != 0) goto cleanup;
-    tuicon_document_init(&document, 4096U, 2048U);
-    if (tuicon_file_load(utf8_path, NULL, &document, &info, error, sizeof(error)) != TUICON_FILE_OK ||
+    tedit_document_init(&document, 4096U, 2048U);
+    if (tedit_file_load(utf8_path, NULL, &document, &info, error, sizeof(error)) != TEDIT_FILE_OK ||
         info.is_binary || strcmp(info.encoding, "UTF-8") != 0 ||
         !document_equals(&document, utf8, sizeof(utf8) - 1U)) goto destroy;
-    if (!tuicon_document_insert(&document, document.length, &mark, 1U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) != TUICON_FILE_OK ||
-        tuicon_document_is_dirty(&document)) goto destroy;
+    if (!tedit_document_insert(&document, document.length, &mark, 1U) ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) != TEDIT_FILE_OK ||
+        tedit_document_is_dirty(&document)) goto destroy;
     if (!create_file(utf8_path, (const uint8_t *)"external\n", 9U) ||
-        !tuicon_document_insert(&document, document.length, &mark, 1U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) !=
-        TUICON_FILE_CONFLICT ||
-        tuicon_file_save(&document, &info, true, error, sizeof(error)) !=
-        TUICON_FILE_OK) goto destroy;
-    if (tuicon_file_load(utf16_path, NULL, &document, &info, error, sizeof(error)) != TUICON_FILE_OK ||
-        info.encoding_kind != TUICON_FILE_ENCODING_UTF16_LE || !info.has_bom ||
+        !tedit_document_insert(&document, document.length, &mark, 1U) ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) !=
+        TEDIT_FILE_CONFLICT ||
+        tedit_file_save(&document, &info, true, error, sizeof(error)) !=
+        TEDIT_FILE_OK) goto destroy;
+    if (tedit_file_load(utf16_path, NULL, &document, &info, error, sizeof(error)) != TEDIT_FILE_OK ||
+        info.encoding_kind != TEDIT_FILE_ENCODING_UTF16_LE || !info.has_bom ||
         !document_equals(&document, (const uint8_t *)"A\n", 2U)) goto destroy;
-    if (!tuicon_document_insert(&document, document.length, &mark, 1U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) != TUICON_FILE_OK) goto destroy;
-    if (tuicon_file_load(utf16_path, NULL, &document, &info, error,
-                         sizeof(error)) != TUICON_FILE_OK ||
+    if (!tedit_document_insert(&document, document.length, &mark, 1U) ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) != TEDIT_FILE_OK) goto destroy;
+    if (tedit_file_load(utf16_path, NULL, &document, &info, error,
+                         sizeof(error)) != TEDIT_FILE_OK ||
         !document_equals(&document, (const uint8_t *)"A\n!", 3U)) goto destroy;
-    if (tuicon_file_load(binary_path, NULL, &document, &info, error, sizeof(error)) != TUICON_FILE_OK ||
+    if (tedit_file_load(binary_path, NULL, &document, &info, error, sizeof(error)) != TEDIT_FILE_OK ||
         !info.is_binary || !document_equals(&document, binary, sizeof(binary))) goto destroy;
-    if (tuicon_file_prepare_new(new_path, &info, error, sizeof(error)) != TUICON_FILE_OK ||
-        !tuicon_document_set(&document, (const uint8_t *)"new\n", 4U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) != TUICON_FILE_OK) goto destroy;
-    if (tuicon_file_load(symlink_path, NULL, &document, &info, error,
-                         sizeof(error)) != TUICON_FILE_OK ||
-        !tuicon_document_insert(&document, document.length, &mark, 1U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) !=
-        TUICON_FILE_OK) goto destroy;
+    if (tedit_file_prepare_new(new_path, &info, error, sizeof(error)) != TEDIT_FILE_OK ||
+        !tedit_document_set(&document, (const uint8_t *)"new\n", 4U) ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) != TEDIT_FILE_OK) goto destroy;
+    if (tedit_file_load(symlink_path, NULL, &document, &info, error,
+                         sizeof(error)) != TEDIT_FILE_OK ||
+        !tedit_document_insert(&document, document.length, &mark, 1U) ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) !=
+        TEDIT_FILE_OK) goto destroy;
     {
         struct stat link_status;
         if (lstat(symlink_path, &link_status) != 0 ||
             !S_ISLNK(link_status.st_mode)) goto destroy;
     }
-    if (tuicon_file_load(mixed_path, NULL, &document, &info,
-                         error, sizeof(error)) != TUICON_FILE_OK ||
+    if (tedit_file_load(mixed_path, NULL, &document, &info,
+                         error, sizeof(error)) != TEDIT_FILE_OK ||
         !document_equals(&document, mixed, sizeof(mixed) - 1U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) !=
-        TUICON_FILE_OK ||
-        tuicon_file_load(mixed_path, NULL, &document, &info,
-                         error, sizeof(error)) != TUICON_FILE_OK ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) !=
+        TEDIT_FILE_OK ||
+        tedit_file_load(mixed_path, NULL, &document, &info,
+                         error, sizeof(error)) != TEDIT_FILE_OK ||
         !document_equals(&document, mixed, sizeof(mixed) - 1U)) goto destroy;
-    if (tuicon_file_load(bom_path, NULL, &document, &info,
-                         error, sizeof(error)) != TUICON_FILE_OK ||
+    if (tedit_file_load(bom_path, NULL, &document, &info,
+                         error, sizeof(error)) != TEDIT_FILE_OK ||
         !info.has_bom ||
         !document_equals(&document, utf8_bom + 3U,
                          sizeof(utf8_bom) - 3U) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) !=
-        TUICON_FILE_OK ||
-        tuicon_file_load(bom_path, NULL, &document, &info,
-                         error, sizeof(error)) != TUICON_FILE_OK ||
+        tedit_file_save(&document, &info, false, error, sizeof(error)) !=
+        TEDIT_FILE_OK ||
+        tedit_file_load(bom_path, NULL, &document, &info,
+                         error, sizeof(error)) != TEDIT_FILE_OK ||
         !info.has_bom) goto destroy;
-#if TUICON_HAVE_ICONV
-    if (tuicon_file_load(legacy_path, "ISO-8859-1", &document, &info,
-                         error, sizeof(error)) != TUICON_FILE_OK ||
-        !tuicon_document_insert(&document, document.length, emoji,
+#if TEDIT_HAVE_ICONV
+    if (tedit_file_load(legacy_path, "ISO-8859-1", &document, &info,
+                         error, sizeof(error)) != TEDIT_FILE_OK ||
+        !tedit_document_insert(&document, document.length, emoji,
                                 sizeof(emoji)) ||
-        tuicon_file_save(&document, &info, false, error, sizeof(error)) !=
-        TUICON_FILE_ENCODING_ERROR) goto destroy;
+        tedit_file_save(&document, &info, false, error, sizeof(error)) !=
+        TEDIT_FILE_ENCODING_ERROR) goto destroy;
 #else
-    if (tuicon_file_load(legacy_path, "ISO-8859-1", &document, &info,
-                         error, sizeof(error)) != TUICON_FILE_ENCODING_ERROR ||
+    if (tedit_file_load(legacy_path, "ISO-8859-1", &document, &info,
+                         error, sizeof(error)) != TEDIT_FILE_ENCODING_ERROR ||
         strstr(error, "unavailable") == NULL) goto destroy;
 #endif
     ok = true;
 destroy:
-    tuicon_document_destroy(&document);
+    tedit_document_destroy(&document);
 cleanup:
     (void)unlink(utf8_path); (void)unlink(utf16_path); (void)unlink(binary_path);
     (void)unlink(new_path); (void)unlink(symlink_path); (void)unlink(legacy_path);

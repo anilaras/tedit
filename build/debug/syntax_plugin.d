@@ -1,4 +1,4 @@
 build/debug/syntax_plugin.o: src/syntax_plugin.c \
- include/tuicon/syntax_plugin.h include/tuicon/syntax.h
-include/tuicon/syntax_plugin.h:
-include/tuicon/syntax.h:
+ include/tedit/syntax_plugin.h include/tedit/syntax.h
+include/tedit/syntax_plugin.h:
+include/tedit/syntax.h:

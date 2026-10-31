@@ -1,11 +1,11 @@
-build/release/editor.o: src/editor.c include/tuicon/editor.h \
- include/tuicon/document.h include/tuicon/file.h include/tuicon/lint.h \
- include/tuicon/syntax.h include/tuicon/syntax_plugin.h \
- include/tuicon/unicode.h
-include/tuicon/editor.h:
-include/tuicon/document.h:
-include/tuicon/file.h:
-include/tuicon/lint.h:
-include/tuicon/syntax.h:
-include/tuicon/syntax_plugin.h:
-include/tuicon/unicode.h:
+build/release/editor.o: src/editor.c include/tedit/editor.h \
+ include/tedit/document.h include/tedit/file.h include/tedit/lint.h \
+ include/tedit/syntax.h include/tedit/syntax_plugin.h \
+ include/tedit/unicode.h
+include/tedit/editor.h:
+include/tedit/document.h:
+include/tedit/file.h:
+include/tedit/lint.h:
+include/tedit/syntax.h:
+include/tedit/syntax_plugin.h:
+include/tedit/unicode.h:

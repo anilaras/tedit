@@ -2,7 +2,7 @@
 
 ## Workspace
 
-- With no operands, TUICON starts with a new text editor
+- With no operands, TEDIT starts with a new text editor
 - `Ctrl+T`: new serial tab
 - `Ctrl+N`: new text tab
 - `+`: choose a new Serial, Text, or HEX tab
@@ -112,5 +112,5 @@ Mouse actions cover tabs, top-bar commands, text/byte selection, fold toggles,
 drag autoscroll, scrolling, diagnostic navigation, and every modal choice.
 Every primary mouse action also has a keyboard route.
 
-OSC52 clipboard publication is off by default. Start TUICON with `--osc52 on`
+OSC52 clipboard publication is off by default. Start TEDIT with `--osc52 on`
 only when the host terminal and its trust boundary are understood.

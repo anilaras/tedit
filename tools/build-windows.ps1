@@ -1,6 +1,6 @@
 param(
     [ValidateSet('release', 'debug', 'test')][string]$Configuration = 'release',
-    [string]$Compiler = $env:TUICON_CC,
+    [string]$Compiler = $env:TEDIT_CC,
     [switch]$ApplicationOnly
 )
 $ErrorActionPreference = 'Stop'
@@ -9,7 +9,7 @@ if (-not $Compiler) {
     $candidate = Get-Command gcc.exe -ErrorAction SilentlyContinue
     if ($candidate) { $Compiler = $candidate.Source }
     elseif (Test-Path 'C:\msys64\ucrt64\bin\gcc.exe') { $Compiler = 'C:\msys64\ucrt64\bin\gcc.exe' }
-    else { throw 'Install a native MinGW-w64 C17 compiler and set TUICON_CC to gcc.exe. No MSYS runtime is needed.' }
+    else { throw 'Install a native MinGW-w64 C17 compiler and set TEDIT_CC to gcc.exe. No MSYS runtime is needed.' }
 }
 $Compiler = (Get-Command $Compiler -ErrorAction Stop).Source
 $machine = & $Compiler -dumpmachine
@@ -30,8 +30,8 @@ try {
                '-Wformat=2','-Wundef','-Wstrict-prototypes','-Wmissing-prototypes','-Wwrite-strings',
                '-Wcast-qual','-Wcast-align','-Wswitch-enum','-Wdouble-promotion','-Wnull-dereference',
                '-Werror=implicit-function-declaration','-fno-common','-Iinclude','-D_WIN32_WINNT=0x0a00',
-               '-DTUICON_HAVE_DLOPEN=0','-DTUICON_HAVE_ICONV=0',
-               '-include','tuicon/windows_compat.h')
+               '-DTEDIT_HAVE_DLOPEN=0','-DTEDIT_HAVE_ICONV=0',
+               '-include','tedit/windows_compat.h')
     if ($Configuration -eq 'release') { $flags += @('-O2','-DNDEBUG','-s') }
     else { $flags += @('-O0','-g3') }
     $sources = @($common | ForEach-Object { 'src/' + $_ + '.c' })
@@ -44,7 +44,7 @@ try {
     } else {
         $sources += 'src/main.c'
         $flags += '-municode'
-        $output = Join-Path $build 'tuicon.exe'
+        $output = Join-Path $build 'tedit.exe'
     }
     & $Compiler @flags @sources '-static' '-static-libgcc' '-o' $output '-lbcrypt' '-ladvapi32' '-luser32'
     if ($LASTEXITCODE -ne 0) { throw 'Windows compilation failed.' }

@@ -1,6 +1,6 @@
 # Editor and file behavior
 
-Text and HEX tabs share `TuiconDocument`, undo/redo, dirty tracking, clipboard,
+Text and HEX tabs share `TeditDocument`, undo/redo, dirty tracking, clipboard,
 search, and atomic saving.
 
 ## Text
@@ -52,7 +52,7 @@ paste input.
 
 The syntax selector offers automatic detection, disabled highlighting, the
 built-in C/C++/Python/Markdown lexers, and any declarative or native definition
-loaded for the process. Declarative `.tuicon-syntax` files are parsed as bounded data.
+loaded for the process. Declarative `.tedit-syntax` files are parsed as bounded data.
 Selecting a native `.so` first shows its canonical path and file identity in a
 security warning. Loading occurs only after Trust Once or Always trust and
 auto-load this exact file; Cancel or `Esc` does not execute it. Trust Once is
@@ -70,7 +70,7 @@ displayed 16-byte rows while preserving the byte column.
 
 ## Opening and encoding
 
-`Ctrl+O` or `F2` opens TUICON's internal file browser. It starts in the current
+`Ctrl+O` or `F2` opens TEDIT's internal file browser. It starts in the current
 document's directory when possible, otherwise in the process working
 directory. Directories are entered with `Enter` or Right. Backspace, Left,
 `Alt+Up`, `Ctrl+U`, or the `[.. Parent]` button returns to the parent. Typing
@@ -95,5 +95,5 @@ overwritten.
 
 Closing a dirty tab or quitting offers Save, Discard, and Cancel. A failed save
 never closes the tab. If device, inode, size, or mtime changed since load/save,
-TUICON offers Overwrite, Reload, Save As, or Cancel. The same canonical file
+TEDIT offers Overwrite, Reload, Save As, or Cancel. The same canonical file
 cannot be opened in two editor tabs.

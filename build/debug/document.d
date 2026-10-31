@@ -1,4 +1,4 @@
-build/debug/document.o: src/document.c include/tuicon/document.h \
- include/tuicon/util.h
-include/tuicon/document.h:
-include/tuicon/util.h:
+build/debug/document.o: src/document.c include/tedit/document.h \
+ include/tedit/util.h
+include/tedit/document.h:
+include/tedit/util.h:

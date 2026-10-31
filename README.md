@@ -1,12 +1,12 @@
-# TUICON
+# TEDIT
 
-TUICON is a dependency-light, single-process terminal workspace for Linux/POSIX and native Windows. One
-TUICON process can keep serial consoles running while other tabs edit text or
+TEDIT is a dependency-light, single-process terminal workspace for Linux/POSIX and native Windows. One
+TEDIT process can keep serial consoles running while other tabs edit text or
 binary files. It uses `poll()`, `termios`, an internal VT/xterm screen model,
 and its own cell renderer on POSIX; Windows uses native console and COM APIs.
 `ncurses` and a shell are not required at runtime.
 
-![TUICON serial terminal view](Screenshot.png)
+![TEDIT serial terminal view](Screenshot.png)
 
 ## Features
 
@@ -51,7 +51,7 @@ The primary target is Linux/POSIX with an ISO C17 compiler and `make`.
 ```sh
 make debug
 make test
-./build/debug/tuicon
+./build/debug/tedit
 ```
 
 For an optimized binary and installation:
@@ -99,15 +99,15 @@ On Windows 10/11, build with a native MinGW-w64 GCC compiler:
 
 ```powershell
 .\tools\build-windows.cmd
-.\tuicon.cmd
-.\tuicon.cmd --device COM3 --baud 115200
+.\tedit.cmd
+.\tedit.cmd --device COM3 --baud 115200
 ```
 
-The executable is `build/windows-native/release/tuicon.exe`. Copy that EXE
+The executable is `build/windows-native/release/tedit.exe`. Copy that EXE
 to another Windows computer and run it directly; MSYS2, WSL, a compiler,
 and additional runtime DLLs are not needed there. A compiler on PATH is used
 first; the build script also recognizes the usual MSYS2 UCRT64 compiler
-location. Set `TUICON_CC` to another native MinGW-w64 `gcc.exe` if needed.
+location. Set `TEDIT_CC` to another native MinGW-w64 `gcc.exe` if needed.
 
 ```powershell
 .\tools\build-windows.cmd -Configuration debug
@@ -125,27 +125,27 @@ See [Windows build and verification](docs/windows.md) for details.
 
 ## Command-line use
 
-Running `tuicon` without operands opens a new text editor. Create a serial
+Running `tedit` without operands opens a new text editor. Create a serial
 terminal with `Ctrl+T`, or use the `+` menu and choose Serial.
 
 Open a serial connection:
 
 ```sh
-tuicon --device /dev/ttyUSB0 --baud 115200 --data-bits 8 \
+tedit --device /dev/ttyUSB0 --baud 115200 --data-bits 8 \
   --stop-bits 1 --parity none --flow none --dtr off --rts off
 ```
 
 Open several files and direct text:
 
 ```sh
-tuicon --file main.c --file firmware.bin --text "temporary notes"
+tedit --file main.c --file firmware.bin --text "temporary notes"
 ```
 
 Load syntax extensions:
 
 ```sh
-tuicon --syntax-definition ./rust.tuicon-syntax main.rs
-tuicon --syntax-plugin /absolute/path/to/company-language.so source.company
+tedit --syntax-definition ./rust.tedit-syntax main.rs
+tedit --syntax-plugin /absolute/path/to/company-language.so source.company
 ```
 
 Build the bundled web syntax plugins. The HTML plugin highlights JavaScript
@@ -154,15 +154,15 @@ state across mixed HTML documents:
 
 ```sh
 make plugins
-tuicon --syntax-plugin "$PWD/build/plugins/tuicon-html-syntax.so" index.html
+tedit --syntax-plugin "$PWD/build/plugins/tedit-html-syntax.so" index.html
 ```
 
 The same lexer core is also available for standalone `.js` and `.css` files:
 
 ```sh
-tuicon \
-  --syntax-plugin "$PWD/build/plugins/tuicon-javascript-syntax.so" \
-  --syntax-plugin "$PWD/build/plugins/tuicon-css-syntax.so" \
+tedit \
+  --syntax-plugin "$PWD/build/plugins/tedit-javascript-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tedit-css-syntax.so" \
   application.js styles.css
 ```
 
@@ -171,18 +171,18 @@ highlighting around PHP tags; Twig preserves those contexts around
 `{{ ... }}`, `{% ... %}`, and `{# ... #}`:
 
 ```sh
-tuicon \
-  --syntax-plugin "$PWD/build/plugins/tuicon-bash-syntax.so" \
-  --syntax-plugin "$PWD/build/plugins/tuicon-php-syntax.so" \
-  --syntax-plugin "$PWD/build/plugins/tuicon-twig-syntax.so" \
+tedit \
+  --syntax-plugin "$PWD/build/plugins/tedit-bash-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tedit-php-syntax.so" \
+  --syntax-plugin "$PWD/build/plugins/tedit-twig-syntax.so" \
   build.sh index.php page.html.twig
 ```
 
 Choose `Always trust + auto-load exact file` the first time each native plugin
-is loaded. TUICON then records its canonical path and automatically loads it on
+is loaded. TEDIT then records its canonical path and automatically loads it on
 later starts, so `--syntax-plugin` is no longer required. `Trust Once` remains
 limited to the current process. If the shared object is rebuilt, replaced, or
-moved, TUICON does not run it silently; select the file again and approve its
+moved, TEDIT does not run it silently; select the file again and approve its
 new identity.
 
 Options `--file`, `--text`, `--device`, `--syntax-definition`, and
@@ -199,7 +199,7 @@ Positional operands are classified as follows:
 - remaining operands are joined with spaces into one unsaved text tab.
 
 Use `--file`, `--text`, or `--device` when an operand is intentionally
-ambiguous. Run `tuicon --help` for all serial options.
+ambiguous. Run `tedit --help` for all serial options.
 
 ## Tabs and controls
 
@@ -227,7 +227,7 @@ Serial tabs retain the established controls:
 | `PageUp` / `PageDown` / wheel | Scroll RX history |
 | `End` while in scrollback | Resume live follow |
 
-`F1` through `F9` remain TUICON actions even when the serial terminal has
+`F1` through `F9` remain TEDIT actions even when the serial terminal has
 input focus; they are never accidentally transmitted. `F10` through `F12`,
 navigation keys, control keys, bracketed paste, xterm modifiers, CSI-u, and
 modifyOtherKeys input are encoded for the serial peer.
@@ -260,7 +260,7 @@ button; their mouse actions mirror the corresponding keyboard choices.
 
 ## File and clipboard behavior
 
-Open, Save As, and syntax extension loading use TUICON's built-in file browser.
+Open, Save As, and syntax extension loading use TEDIT's built-in file browser.
 Arrow keys, Home/End, PageUp/PageDown, and the mouse select entries. Typing
 selects the next filename with that prefix. Enter or Right opens a directory;
 Enter or the Open/Save/Load button accepts a file. Backspace, Left, `Alt+Up`,
@@ -272,14 +272,14 @@ directories from exhausting memory.
 Text files preserve their original BOM, encoding, and line endings. If a new
 character cannot be represented in the original legacy encoding, saving stops
 and offers UTF-8 conversion, Save As, or Cancel. If the file changed outside
-TUICON, saving offers Overwrite, Reload, Save As, or Cancel. Opening the same
+TEDIT, saving offers Overwrite, Reload, Save As, or Cancel. Opening the same
 canonical file twice selects its existing tab.
 
-Copy/paste always works through TUICON's internal clipboard. When installed,
+Copy/paste always works through TEDIT's internal clipboard. When installed,
 `wl-copy`/`wl-paste`, `xclip`, `xsel`, or `pbcopy`/`pbpaste` are executed
 directly without a shell and integrated into the `poll()` loop. If none is
 available or a helper fails, the internal clipboard remains usable.
-`--osc52 on` additionally publishes copies up to 4 KiB through OSC52; TUICON
+`--osc52 on` additionally publishes copies up to 4 KiB through OSC52; TEDIT
 does not query or accept clipboard data over OSC52.
 
 ## Safety notes
@@ -287,11 +287,11 @@ does not query or accept clipboard data over OSC52.
 Serial bytes, files, syntax definitions, plugin output, linter output, and
 clipboard data are treated as untrusted and bounded. Native syntax plugins are
 the explicit exception: loading a `.so` runs arbitrary native code in the
-TUICON process. TUICON never scans plugin directories and asks for Trust Once,
+TEDIT process. TEDIT never scans plugin directories and asks for Trust Once,
 Always trust and auto-load this exact file, or Cancel. Persistent auto-loading
 still verifies the complete stored file identity before every load.
 
-Do not run TUICON as root merely to open a serial device. Configure normal user
+Do not run TEDIT as root merely to open a serial device. Configure normal user
 device access using the mechanism documented by your operating system.
 
 ## License

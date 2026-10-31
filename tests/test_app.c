@@ -1,6 +1,6 @@
-#include "tuicon/app.h"
-#include "tuicon/plugin_trust.h"
-#include "tuicon/syntax_plugin.h"
+#include "tedit/app.h"
+#include "tedit/plugin_trust.h"
+#include "tedit/syntax_plugin.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -33,7 +33,7 @@ static bool test_app_noninteractive_startup(void) {
         (void)close(STDIN_FILENO);
         (void)close(STDOUT_FILENO);
         (void)close(STDERR_FILENO);
-        _exit(tuicon_app_run(NULL) == 1 ? 0 : 1);
+        _exit(tedit_app_run(NULL) == 1 ? 0 : 1);
     }
     do {
         waited = waitpid(child, &status, 0);
@@ -43,19 +43,19 @@ static bool test_app_noninteractive_startup(void) {
 
 static bool test_app_enable_persistent_test_plugin(
     const char *temporary, char *marker, size_t marker_capacity) {
-#if TUICON_HAVE_DLOPEN
-    TuiconSyntaxPluginIdentity identity;
-    char error[TUICON_APP_ERROR_CAPACITY];
+#if TEDIT_HAVE_DLOPEN
+    TeditSyntaxPluginIdentity identity;
+    char error[TEDIT_APP_ERROR_CAPACITY];
     struct stat status;
     int result = snprintf(
         marker, marker_capacity, "%s/plugin-loaded", temporary);
     if (result < 0 || (size_t)result >= marker_capacity ||
-        !tuicon_syntax_plugin_inspect(
+        !tedit_syntax_plugin_inspect(
             "build/test-fake-syntax.so", &identity,
             error, sizeof(error)) ||
-        !tuicon_plugin_trust_add(&identity, error, sizeof(error)) ||
-        !tuicon_plugin_registry_add(&identity, error, sizeof(error)) ||
-        setenv("TUICON_TEST_PLUGIN_MARKER", marker, 1) != 0 ||
+        !tedit_plugin_trust_add(&identity, error, sizeof(error)) ||
+        !tedit_plugin_registry_add(&identity, error, sizeof(error)) ||
+        setenv("TEDIT_TEST_PLUGIN_MARKER", marker, 1) != 0 ||
         !test_app_noninteractive_startup() ||
         stat(marker, &status) != 0 || status.st_size <= 0) {
         return false;
@@ -138,7 +138,7 @@ static bool test_app_editor_default(void) {
         }
         if (slave > STDERR_FILENO) (void)close(slave);
         (void)close(master);
-        _exit(tuicon_app_run(NULL));
+        _exit(tedit_app_run(NULL));
     }
     descriptor = (struct pollfd){
         .fd = master, .events = POLLIN, .revents = 0
@@ -240,13 +240,13 @@ static bool test_app_editor_default(void) {
 }
 
 bool test_app(void) {
-    char temporary[] = "/tmp/tuicon-app-config-XXXXXX";
-    char directory[TUICON_FILE_PATH_CAPACITY];
-    char trust_path[TUICON_FILE_PATH_CAPACITY];
-    char registry_path[TUICON_FILE_PATH_CAPACITY];
-    char marker[TUICON_FILE_PATH_CAPACITY] = "";
+    char temporary[] = "/tmp/tedit-app-config-XXXXXX";
+    char directory[TEDIT_FILE_PATH_CAPACITY];
+    char trust_path[TEDIT_FILE_PATH_CAPACITY];
+    char registry_path[TEDIT_FILE_PATH_CAPACITY];
+    char marker[TEDIT_FILE_PATH_CAPACITY] = "";
     const char *current_xdg = getenv("XDG_CONFIG_HOME");
-    const char *current_marker = getenv("TUICON_TEST_PLUGIN_MARKER");
+    const char *current_marker = getenv("TEDIT_TEST_PLUGIN_MARKER");
     char *saved_xdg = current_xdg != NULL ? strdup(current_xdg) : NULL;
     char *saved_marker =
         current_marker != NULL ? strdup(current_marker) : NULL;
@@ -271,7 +271,7 @@ bool test_app(void) {
              temporary, marker, sizeof(marker)) &&
          test_app_editor_default();
     result = snprintf(
-        directory, sizeof(directory), "%s/tuicon", temporary);
+        directory, sizeof(directory), "%s/tedit", temporary);
     if (result >= 0 && (size_t)result < sizeof(directory)) {
         result = snprintf(
             trust_path, sizeof(trust_path),
@@ -295,8 +295,8 @@ bool test_app(void) {
         ok = false;
     }
     if ((had_marker &&
-         setenv("TUICON_TEST_PLUGIN_MARKER", saved_marker, 1) != 0) ||
-        (!had_marker && unsetenv("TUICON_TEST_PLUGIN_MARKER") != 0)) {
+         setenv("TEDIT_TEST_PLUGIN_MARKER", saved_marker, 1) != 0) ||
+        (!had_marker && unsetenv("TEDIT_TEST_PLUGIN_MARKER") != 0)) {
         ok = false;
     }
     free(saved_xdg);

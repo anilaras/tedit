@@ -1,6 +1,6 @@
-#include "tuicon/terminal.h"
-#include "tuicon/system_clipboard.h"
-#include "tuicon/unicode.h"
+#include "tedit/terminal.h"
+#include "tedit/system_clipboard.h"
+#include "tedit/unicode.h"
 #include "windows_internal.h"
 #include <errno.h>
 #include <signal.h>
@@ -16,7 +16,7 @@ static wchar_t high_surrogate;
 static DWORD previous_buttons;
 static int wheel_remainder;
 
-static BOOL WINAPI tuicon_windows_control(DWORD event) {
+static BOOL WINAPI tedit_windows_control(DWORD event) {
     if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT || event == CTRL_CLOSE_EVENT ||
         event == CTRL_LOGOFF_EVENT || event == CTRL_SHUTDOWN_EVENT) {
         InterlockedOr(&signal_flags, 2L);
@@ -27,18 +27,18 @@ static BOOL WINAPI tuicon_windows_control(DWORD event) {
     }
     return FALSE;
 }
-static void tuicon_windows_signal(int number) {
+static void tedit_windows_signal(int number) {
     (void)number;
     InterlockedOr(&signal_flags, 2L);
 }
-void tuicon_terminal_install_signal_handlers(void) {
-    (void)signal(SIGINT, tuicon_windows_signal);
-    (void)signal(SIGTERM, tuicon_windows_signal);
+void tedit_terminal_install_signal_handlers(void) {
+    (void)signal(SIGINT, tedit_windows_signal);
+    (void)signal(SIGTERM, tedit_windows_signal);
 }
-int tuicon_terminal_take_signals(void) {
+int tedit_terminal_take_signals(void) {
     return (int)InterlockedExchange(&signal_flags, 0L);
 }
-bool tuicon_terminal_write_all(int fd, const char *data, unsigned length) {
+bool tedit_terminal_write_all(int fd, const char *data, unsigned length) {
     unsigned offset = 0U;
     while (offset < length) {
         ssize_t count = write(fd, data + offset, length - offset);
@@ -47,7 +47,7 @@ bool tuicon_terminal_write_all(int fd, const char *data, unsigned length) {
     }
     return true;
 }
-bool tuicon_terminal_refresh_size(TuiconTerminal *terminal) {
+bool tedit_terminal_refresh_size(TeditTerminal *terminal) {
     CONSOLE_SCREEN_BUFFER_INFO info;
     if (terminal == NULL ||
         !GetConsoleScreenBufferInfo((HANDLE)_get_osfhandle(terminal->output_fd), &info)) return false;
@@ -55,7 +55,7 @@ bool tuicon_terminal_refresh_size(TuiconTerminal *terminal) {
     terminal->rows = info.srWindow.Bottom - info.srWindow.Top + 1;
     return true;
 }
-bool tuicon_terminal_start(TuiconTerminal *terminal, int input_fd, int output_fd, char *error, unsigned capacity) {
+bool tedit_terminal_start(TeditTerminal *terminal, int input_fd, int output_fd, char *error, unsigned capacity) {
     const char *enable = "\033[?1049h\033[?25l\033[?2004h";
     HANDLE input, output;
     DWORD mode;
@@ -89,26 +89,26 @@ bool tuicon_terminal_start(TuiconTerminal *terminal, int input_fd, int output_fd
     stage = "control handler";
     if (cleanup_event == NULL) cleanup_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     else ResetEvent(cleanup_event);
-    if (cleanup_event == NULL || !SetConsoleCtrlHandler(tuicon_windows_control, TRUE)) goto failure;
+    if (cleanup_event == NULL || !SetConsoleCtrlHandler(tedit_windows_control, TRUE)) goto failure;
     repeats = 0U; repeated_length = 0U; high_surrogate = 0; previous_buttons = 0U; wheel_remainder = 0;
     stage = "initial screen";
     terminal->active = true;
-    if (!tuicon_terminal_write_all(output_fd, enable, (unsigned)strlen(enable)) ||
-        !tuicon_terminal_refresh_size(terminal)) goto failure;
+    if (!tedit_terminal_write_all(output_fd, enable, (unsigned)strlen(enable)) ||
+        !tedit_terminal_refresh_size(terminal)) goto failure;
     return true;
 failure:
     if (error != NULL && capacity > 0U) {
         (void)snprintf(error, capacity,
-                       "TUICON requires an interactive Windows 10/11 console with VT output (%s, error %lu).",
+                       "TEDIT requires an interactive Windows 10/11 console with VT output (%s, error %lu).",
                        stage, GetLastError());
     }
-    tuicon_terminal_restore(terminal);
+    tedit_terminal_restore(terminal);
     return false;
 }
-void tuicon_terminal_restore(TuiconTerminal *terminal) {
+void tedit_terminal_restore(TeditTerminal *terminal) {
     const char *disable = "\033[?2004l\033[0m\033[?25h\033[?1049l";
     if (terminal == NULL) return;
-    if (terminal->active) (void)tuicon_terminal_write_all(terminal->output_fd, disable, (unsigned)strlen(disable));
+    if (terminal->active) (void)tedit_terminal_write_all(terminal->output_fd, disable, (unsigned)strlen(disable));
     if (terminal->has_saved_modes) {
         (void)SetConsoleMode((HANDLE)_get_osfhandle(terminal->input_fd), terminal->saved_input_mode);
         (void)SetConsoleMode((HANDLE)_get_osfhandle(terminal->output_fd), terminal->saved_output_mode);
@@ -124,24 +124,24 @@ void tuicon_terminal_restore(TuiconTerminal *terminal) {
     terminal->active = false;
     if (cleanup_event != NULL) {
         (void)SetEvent(cleanup_event);
-        (void)SetConsoleCtrlHandler(tuicon_windows_control, FALSE);
+        (void)SetConsoleCtrlHandler(tedit_windows_control, FALSE);
         /* A console-control callback may still be waiting on this event.
          * Keep the one process-lifetime handle valid until process teardown. */
     }
 }
-bool tuicon_windows_input_ready(void) {
+bool tedit_windows_input_ready(void) {
     DWORD count;
     return repeats > 0U || (GetNumberOfConsoleInputEvents(GetStdHandle(STD_INPUT_HANDLE), &count) && count > 0U);
 }
-static unsigned tuicon_windows_modifiers(DWORD state) {
+static unsigned tedit_windows_modifiers(DWORD state) {
     unsigned modifiers = 1U;
     if ((state & SHIFT_PRESSED) != 0U) modifiers += 1U;
     if ((state & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0U) modifiers += 2U;
     if ((state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0U) modifiers += 4U;
     return modifiers;
 }
-static int tuicon_windows_key(const KEY_EVENT_RECORD *key) {
-    unsigned modifiers = tuicon_windows_modifiers(key->dwControlKeyState);
+static int tedit_windows_key(const KEY_EVENT_RECORD *key) {
+    unsigned modifiers = tedit_windows_modifiers(key->dwControlKeyState);
     unsigned parameter = 1U;
     char final = '\0';
     uint32_t glyph = (uint32_t)key->uChar.UnicodeChar;
@@ -194,25 +194,25 @@ static int tuicon_windows_key(const KEY_EVENT_RECORD *key) {
     if (glyph == 0U) return 0;
     if (modifiers == 1U) {
         uint8_t utf8[4];
-        size_t length = tuicon_utf8_encode(glyph, utf8);
+        size_t length = tedit_utf8_encode(glyph, utf8);
         memcpy(repeated, utf8, length);
         return (int)length;
     }
     return snprintf(repeated, sizeof(repeated), "\033[%u;%uu", (unsigned)glyph, modifiers);
 }
-ssize_t tuicon_windows_read_input(uint8_t *data, size_t capacity) {
+ssize_t tedit_windows_read_input(uint8_t *data, size_t capacity) {
     INPUT_RECORD record;
     DWORD count;
     int length = 0;
     if (data == NULL || capacity < sizeof(repeated)) { errno = EINVAL; return -1; }
     if (repeats == 0U) {
         if (!ReadConsoleInputW(GetStdHandle(STD_INPUT_HANDLE), &record, 1U, &count)) {
-            tuicon_win_errno(GetLastError()); return -1;
+            tedit_win_errno(GetLastError()); return -1;
         }
         if (count == 0U) return 0;
         if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) InterlockedOr(&signal_flags, 1L);
         else if (record.EventType == KEY_EVENT) {
-            length = tuicon_windows_key(&record.Event.KeyEvent);
+            length = tedit_windows_key(&record.Event.KeyEvent);
             repeats = record.Event.KeyEvent.wRepeatCount;
         } else if (record.EventType == MOUSE_EVENT) {
             MOUSE_EVENT_RECORD *mouse = &record.Event.MouseEvent;
@@ -248,16 +248,16 @@ ssize_t tuicon_windows_read_input(uint8_t *data, size_t capacity) {
     memcpy(data, repeated, repeated_length); repeats--;
     return (ssize_t)repeated_length;
 }
-ssize_t tuicon_terminal_read_input(TuiconTerminal *terminal, uint8_t *data, size_t capacity) {
+ssize_t tedit_terminal_read_input(TeditTerminal *terminal, uint8_t *data, size_t capacity) {
     (void)terminal;
-    return tuicon_windows_read_input(data, capacity);
+    return tedit_windows_read_input(data, capacity);
 }
-bool tuicon_terminal_copy_to_clipboard(const TuiconTerminal *terminal, const uint8_t *data, size_t length) {
-    TuiconSystemClipboard clipboard;
+bool tedit_terminal_copy_to_clipboard(const TeditTerminal *terminal, const uint8_t *data, size_t length) {
+    TeditSystemClipboard clipboard;
     bool result;
     if (terminal == NULL || !terminal->active) return false;
-    tuicon_system_clipboard_init(&clipboard, 64U * 1024U * 1024U);
-    result = tuicon_system_clipboard_start_copy(&clipboard, data, length, false);
-    tuicon_system_clipboard_destroy(&clipboard);
+    tedit_system_clipboard_init(&clipboard, 64U * 1024U * 1024U);
+    result = tedit_system_clipboard_start_copy(&clipboard, data, length, false);
+    tedit_system_clipboard_destroy(&clipboard);
     return result;
 }

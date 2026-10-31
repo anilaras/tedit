@@ -1,2 +1,2 @@
-build/debug/event_loop.o: src/event_loop.c include/tuicon/event.h
-include/tuicon/event.h:
+build/debug/event_loop.o: src/event_loop.c include/tedit/event.h
+include/tedit/event.h:

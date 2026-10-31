@@ -1,4 +1,4 @@
-#include "tuicon/lint.h"
+#include "tedit/lint.h"
 
 #include <fcntl.h>
 #include <poll.h>
@@ -42,9 +42,9 @@ bool test_lint(void) {
         "#!/bin/sh\n"
         "printf '%s:2:3: error: fake failure\\n' \"$5\"\n"
         "exit 1\n";
-    TuiconDocument document;
-    TuiconLintJob job;
-    char directory[] = "/tmp/tuicon-lint-test-XXXXXX";
+    TeditDocument document;
+    TeditLintJob job;
+    char directory[] = "/tmp/tedit-lint-test-XXXXXX";
     char helper_path[4096] = { 0 };
     char error[160];
     const char *original_path = getenv("PATH");
@@ -60,24 +60,24 @@ bool test_lint(void) {
         fchmod(fd, 0700) != 0 || close(fd) != 0) goto done;
     fd = -1;
     if (setenv("PATH", directory, 1) != 0) goto done;
-    tuicon_document_init(&document, 1024U * 1024U, 1024U * 1024U);
-    tuicon_lint_init(&job);
-    if (!tuicon_document_set(&document, source, sizeof(source) - 1U) ||
-        !tuicon_lint_start(&job, &document, TUICON_SYNTAX_C,
+    tedit_document_init(&document, 1024U * 1024U, 1024U * 1024U);
+    tedit_lint_init(&job);
+    if (!tedit_document_set(&document, source, sizeof(source) - 1U) ||
+        !tedit_lint_start(&job, &document, TEDIT_SYNTAX_C,
                            error, sizeof(error)) ||
-        job.state != TUICON_LINT_RUNNING) {
-        tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+        job.state != TEDIT_LINT_RUNNING) {
+        tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
     }
-    for (attempts = 0U; attempts < 50U && job.state == TUICON_LINT_RUNNING;
+    for (attempts = 0U; attempts < 50U && job.state == TEDIT_LINT_RUNNING;
          attempts++) {
         struct pollfd poll_fd = {
             .fd = job.output_fd, .events = POLLIN, .revents = 0
         };
         (void)poll(&poll_fd, 1U, 100);
-        (void)tuicon_lint_process(&job, poll_fd.revents);
+        (void)tedit_lint_process(&job, poll_fd.revents);
     }
-    if (job.state != TUICON_LINT_COMPLETE || job.diagnostic_count < 2U) {
-        tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+    if (job.state != TEDIT_LINT_COMPLETE || job.diagnostic_count < 2U) {
+        tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
     }
     {
         bool found = false;
@@ -89,21 +89,21 @@ bool test_lint(void) {
             }
         }
         if (!found) {
-            tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+            tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
         }
     }
     if (unlink(helper_path) != 0 ||
-        !tuicon_document_set(&document, clean_source,
+        !tedit_document_set(&document, clean_source,
                              sizeof(clean_source) - 1U) ||
-        !tuicon_lint_start(&job, &document, TUICON_SYNTAX_C,
+        !tedit_lint_start(&job, &document, TEDIT_SYNTAX_C,
                            error, sizeof(error)) ||
-        job.state != TUICON_LINT_COMPLETE || job.diagnostic_count != 0U ||
-        !tuicon_document_set(&document, bad_python,
+        job.state != TEDIT_LINT_COMPLETE || job.diagnostic_count != 0U ||
+        !tedit_document_set(&document, bad_python,
                              sizeof(bad_python) - 1U) ||
-        !tuicon_lint_start(&job, &document, TUICON_SYNTAX_PYTHON,
+        !tedit_lint_start(&job, &document, TEDIT_SYNTAX_PYTHON,
                            error, sizeof(error)) ||
-        job.state != TUICON_LINT_COMPLETE || job.diagnostic_count < 2U) {
-        tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+        job.state != TEDIT_LINT_COMPLETE || job.diagnostic_count < 2U) {
+        tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
     }
     {
         bool found_dedent = false, found_string = false;
@@ -116,20 +116,20 @@ bool test_lint(void) {
                                   "Unterminated string") != NULL;
         }
         if (!found_dedent || !found_string) {
-            tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+            tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
         }
     }
-    if (!tuicon_document_set(&document, markdown, sizeof(markdown) - 1U) ||
-        !tuicon_lint_start(&job, &document, TUICON_SYNTAX_MARKDOWN,
+    if (!tedit_document_set(&document, markdown, sizeof(markdown) - 1U) ||
+        !tedit_lint_start(&job, &document, TEDIT_SYNTAX_MARKDOWN,
                            error, sizeof(error)) ||
-        job.state != TUICON_LINT_COMPLETE || job.diagnostic_count != 0U) {
-        tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+        job.state != TEDIT_LINT_COMPLETE || job.diagnostic_count != 0U) {
+        tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
     }
-    tuicon_lint_invalidate(&job);
-    if (job.state != TUICON_LINT_IDLE || job.diagnostic_count != 0U) {
-        tuicon_lint_destroy(&job); tuicon_document_destroy(&document); goto done;
+    tedit_lint_invalidate(&job);
+    if (job.state != TEDIT_LINT_IDLE || job.diagnostic_count != 0U) {
+        tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
     }
-    tuicon_lint_destroy(&job); tuicon_document_destroy(&document);
+    tedit_lint_destroy(&job); tedit_document_destroy(&document);
     ok = true;
 done:
     if (saved_path != NULL) {

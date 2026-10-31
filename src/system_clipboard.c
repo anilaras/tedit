@@ -1,4 +1,4 @@
-#include "tuicon/system_clipboard.h"
+#include "tedit/system_clipboard.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,9 +10,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { TUICON_CLIPBOARD_TIMEOUT_SECONDS = 3 };
+enum { TEDIT_CLIPBOARD_TIMEOUT_SECONDS = 3 };
 
-static bool tuicon_system_clipboard_program_exists(const char *program) {
+static bool tedit_system_clipboard_program_exists(const char *program) {
     const char *path = getenv("PATH"), *position;
     if (path == NULL || program == NULL) return false;
     position = path;
@@ -37,40 +37,40 @@ static bool tuicon_system_clipboard_program_exists(const char *program) {
     return false;
 }
 
-static TuiconClipboardBackend tuicon_system_clipboard_backend(
-    TuiconClipboardJobKind kind) {
+static TeditClipboardBackend tedit_system_clipboard_backend(
+    TeditClipboardJobKind kind) {
     if (getenv("WAYLAND_DISPLAY") != NULL &&
-        tuicon_system_clipboard_program_exists(
-            kind == TUICON_CLIPBOARD_JOB_COPY ? "wl-copy" : "wl-paste")) {
-        return TUICON_CLIPBOARD_BACKEND_WAYLAND;
+        tedit_system_clipboard_program_exists(
+            kind == TEDIT_CLIPBOARD_JOB_COPY ? "wl-copy" : "wl-paste")) {
+        return TEDIT_CLIPBOARD_BACKEND_WAYLAND;
     }
     if (getenv("DISPLAY") != NULL &&
-        tuicon_system_clipboard_program_exists("xclip")) {
-        return TUICON_CLIPBOARD_BACKEND_XCLIP;
+        tedit_system_clipboard_program_exists("xclip")) {
+        return TEDIT_CLIPBOARD_BACKEND_XCLIP;
     }
     if (getenv("DISPLAY") != NULL &&
-        tuicon_system_clipboard_program_exists("xsel")) {
-        return TUICON_CLIPBOARD_BACKEND_XSEL;
+        tedit_system_clipboard_program_exists("xsel")) {
+        return TEDIT_CLIPBOARD_BACKEND_XSEL;
     }
 #if defined(__APPLE__)
-    if (tuicon_system_clipboard_program_exists(
-            kind == TUICON_CLIPBOARD_JOB_COPY ? "pbcopy" : "pbpaste")) {
-        return TUICON_CLIPBOARD_BACKEND_MACOS;
+    if (tedit_system_clipboard_program_exists(
+            kind == TEDIT_CLIPBOARD_JOB_COPY ? "pbcopy" : "pbpaste")) {
+        return TEDIT_CLIPBOARD_BACKEND_MACOS;
     }
 #else
     (void)kind;
 #endif
-    return TUICON_CLIPBOARD_BACKEND_NONE;
+    return TEDIT_CLIPBOARD_BACKEND_NONE;
 }
 
-void tuicon_system_clipboard_init(TuiconSystemClipboard *clipboard,
+void tedit_system_clipboard_init(TeditSystemClipboard *clipboard,
                                   size_t max_bytes) {
     if (clipboard == NULL) return;
     memset(clipboard, 0, sizeof(*clipboard));
     clipboard->pid = -1; clipboard->fd = -1; clipboard->max_bytes = max_bytes;
 }
 
-static void tuicon_system_clipboard_cancel(TuiconSystemClipboard *clipboard,
+static void tedit_system_clipboard_cancel(TeditSystemClipboard *clipboard,
                                            bool keep_result) {
     if (clipboard->fd >= 0) {
         (void)close(clipboard->fd); clipboard->fd = -1;
@@ -82,8 +82,8 @@ static void tuicon_system_clipboard_cancel(TuiconSystemClipboard *clipboard,
         }
         clipboard->pid = -1;
     }
-    clipboard->kind = TUICON_CLIPBOARD_JOB_NONE;
-    clipboard->backend = TUICON_CLIPBOARD_BACKEND_NONE;
+    clipboard->kind = TEDIT_CLIPBOARD_JOB_NONE;
+    clipboard->backend = TEDIT_CLIPBOARD_BACKEND_NONE;
     clipboard->offset = 0U;
     if (!keep_result) {
         free(clipboard->data); clipboard->data = NULL;
@@ -91,25 +91,25 @@ static void tuicon_system_clipboard_cancel(TuiconSystemClipboard *clipboard,
     }
 }
 
-void tuicon_system_clipboard_destroy(TuiconSystemClipboard *clipboard) {
+void tedit_system_clipboard_destroy(TeditSystemClipboard *clipboard) {
     if (clipboard == NULL) return;
-    tuicon_system_clipboard_cancel(clipboard, false);
+    tedit_system_clipboard_cancel(clipboard, false);
     memset(clipboard, 0, sizeof(*clipboard));
     clipboard->pid = -1; clipboard->fd = -1;
 }
 
-static void tuicon_system_clipboard_child(TuiconClipboardJobKind kind,
-                                          TuiconClipboardBackend backend,
+static void tedit_system_clipboard_child(TeditClipboardJobKind kind,
+                                          TeditClipboardBackend backend,
                                           bool binary, int data_fd) {
-    if (kind == TUICON_CLIPBOARD_JOB_COPY) {
+    if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
         if (dup2(data_fd, STDIN_FILENO) < 0) _exit(126);
     } else if (dup2(data_fd, STDOUT_FILENO) < 0) {
         _exit(126);
     }
     (void)close(data_fd);
     switch (backend) {
-    case TUICON_CLIPBOARD_BACKEND_WAYLAND:
-        if (kind == TUICON_CLIPBOARD_JOB_COPY) {
+    case TEDIT_CLIPBOARD_BACKEND_WAYLAND:
+        if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
             execlp("wl-copy", "wl-copy", "--type",
                    binary ? "application/octet-stream" : "text/plain;charset=utf-8",
                    (char *)NULL);
@@ -117,8 +117,8 @@ static void tuicon_system_clipboard_child(TuiconClipboardJobKind kind,
             execlp("wl-paste", "wl-paste", "--no-newline", (char *)NULL);
         }
         break;
-    case TUICON_CLIPBOARD_BACKEND_XCLIP:
-        if (kind == TUICON_CLIPBOARD_JOB_COPY) {
+    case TEDIT_CLIPBOARD_BACKEND_XCLIP:
+        if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
             execlp("xclip", "xclip", "-selection", "clipboard", "-in",
                    (char *)NULL);
         } else {
@@ -126,31 +126,31 @@ static void tuicon_system_clipboard_child(TuiconClipboardJobKind kind,
                    (char *)NULL);
         }
         break;
-    case TUICON_CLIPBOARD_BACKEND_XSEL:
-        if (kind == TUICON_CLIPBOARD_JOB_COPY) {
+    case TEDIT_CLIPBOARD_BACKEND_XSEL:
+        if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
             execlp("xsel", "xsel", "--clipboard", "--input", (char *)NULL);
         } else {
             execlp("xsel", "xsel", "--clipboard", "--output", (char *)NULL);
         }
         break;
-    case TUICON_CLIPBOARD_BACKEND_MACOS:
-        execlp(kind == TUICON_CLIPBOARD_JOB_COPY ? "pbcopy" : "pbpaste",
-               kind == TUICON_CLIPBOARD_JOB_COPY ? "pbcopy" : "pbpaste",
+    case TEDIT_CLIPBOARD_BACKEND_MACOS:
+        execlp(kind == TEDIT_CLIPBOARD_JOB_COPY ? "pbcopy" : "pbpaste",
+               kind == TEDIT_CLIPBOARD_JOB_COPY ? "pbcopy" : "pbpaste",
                (char *)NULL);
         break;
-    case TUICON_CLIPBOARD_BACKEND_NONE: break;
+    case TEDIT_CLIPBOARD_BACKEND_NONE: break;
     }
     _exit(errno == ENOENT ? 127 : 126);
 }
 
-static bool tuicon_system_clipboard_start(TuiconSystemClipboard *clipboard,
-                                          TuiconClipboardJobKind kind,
-                                          TuiconClipboardBackend backend,
+static bool tedit_system_clipboard_start(TeditSystemClipboard *clipboard,
+                                          TeditClipboardJobKind kind,
+                                          TeditClipboardBackend backend,
                                           bool binary) {
     int pipes[2], parent_fd, child_fd, flags;
     pid_t child;
-    if (backend == TUICON_CLIPBOARD_BACKEND_NONE || pipe(pipes) != 0) return false;
-    if (kind == TUICON_CLIPBOARD_JOB_COPY) {
+    if (backend == TEDIT_CLIPBOARD_BACKEND_NONE || pipe(pipes) != 0) return false;
+    if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
         parent_fd = pipes[1]; child_fd = pipes[0];
     } else {
         parent_fd = pipes[0]; child_fd = pipes[1];
@@ -158,7 +158,7 @@ static bool tuicon_system_clipboard_start(TuiconSystemClipboard *clipboard,
     child = fork();
     if (child == 0) {
         (void)close(parent_fd);
-        tuicon_system_clipboard_child(kind, backend, binary, child_fd);
+        tedit_system_clipboard_child(kind, backend, binary, child_fd);
     }
     (void)close(child_fd);
     if (child < 0) {
@@ -174,27 +174,27 @@ static bool tuicon_system_clipboard_start(TuiconSystemClipboard *clipboard,
         }
         return false;
     }
-    clipboard->deadline.tv_sec += TUICON_CLIPBOARD_TIMEOUT_SECONDS;
+    clipboard->deadline.tv_sec += TEDIT_CLIPBOARD_TIMEOUT_SECONDS;
     clipboard->kind = kind; clipboard->backend = backend;
     clipboard->pid = child; clipboard->fd = parent_fd; clipboard->binary = binary;
     return true;
 }
 
-bool tuicon_system_clipboard_start_copy(TuiconSystemClipboard *clipboard,
+bool tedit_system_clipboard_start_copy(TeditSystemClipboard *clipboard,
                                         const uint8_t *data, size_t length,
                                         bool binary) {
-    TuiconClipboardBackend backend;
+    TeditClipboardBackend backend;
     uint8_t *copy;
     if (clipboard == NULL || (data == NULL && length != 0U) ||
         length > clipboard->max_bytes) return false;
-    backend = tuicon_system_clipboard_backend(TUICON_CLIPBOARD_JOB_COPY);
-    if (backend == TUICON_CLIPBOARD_BACKEND_NONE) return false;
+    backend = tedit_system_clipboard_backend(TEDIT_CLIPBOARD_JOB_COPY);
+    if (backend == TEDIT_CLIPBOARD_BACKEND_NONE) return false;
     copy = malloc(length > 0U ? length : 1U);
     if (copy == NULL) return false;
     if (length > 0U) memcpy(copy, data, length);
-    tuicon_system_clipboard_cancel(clipboard, false);
+    tedit_system_clipboard_cancel(clipboard, false);
     clipboard->data = copy; clipboard->length = length; clipboard->capacity = length;
-    if (!tuicon_system_clipboard_start(clipboard, TUICON_CLIPBOARD_JOB_COPY,
+    if (!tedit_system_clipboard_start(clipboard, TEDIT_CLIPBOARD_JOB_COPY,
                                        backend, binary)) {
         free(clipboard->data); clipboard->data = NULL;
         clipboard->length = 0U; clipboard->capacity = 0U;
@@ -203,23 +203,23 @@ bool tuicon_system_clipboard_start_copy(TuiconSystemClipboard *clipboard,
     return true;
 }
 
-bool tuicon_system_clipboard_start_paste(TuiconSystemClipboard *clipboard) {
-    TuiconClipboardBackend backend;
+bool tedit_system_clipboard_start_paste(TeditSystemClipboard *clipboard) {
+    TeditClipboardBackend backend;
     if (clipboard == NULL) return false;
-    backend = tuicon_system_clipboard_backend(TUICON_CLIPBOARD_JOB_PASTE);
-    if (backend == TUICON_CLIPBOARD_BACKEND_NONE) return false;
-    tuicon_system_clipboard_cancel(clipboard, false);
-    return tuicon_system_clipboard_start(clipboard, TUICON_CLIPBOARD_JOB_PASTE,
+    backend = tedit_system_clipboard_backend(TEDIT_CLIPBOARD_JOB_PASTE);
+    if (backend == TEDIT_CLIPBOARD_BACKEND_NONE) return false;
+    tedit_system_clipboard_cancel(clipboard, false);
+    return tedit_system_clipboard_start(clipboard, TEDIT_CLIPBOARD_JOB_PASTE,
                                          backend, false);
 }
 
-short tuicon_system_clipboard_events(const TuiconSystemClipboard *clipboard) {
+short tedit_system_clipboard_events(const TeditSystemClipboard *clipboard) {
     if (clipboard == NULL || clipboard->fd < 0 ||
-        clipboard->kind == TUICON_CLIPBOARD_JOB_NONE) return 0;
-    return clipboard->kind == TUICON_CLIPBOARD_JOB_COPY ? POLLOUT : POLLIN;
+        clipboard->kind == TEDIT_CLIPBOARD_JOB_NONE) return 0;
+    return clipboard->kind == TEDIT_CLIPBOARD_JOB_COPY ? POLLOUT : POLLIN;
 }
 
-static bool tuicon_system_clipboard_reserve(TuiconSystemClipboard *clipboard,
+static bool tedit_system_clipboard_reserve(TeditSystemClipboard *clipboard,
                                             size_t wanted) {
     size_t next = clipboard->capacity > 0U ? clipboard->capacity : 4096U;
     uint8_t *data;
@@ -236,9 +236,9 @@ static bool tuicon_system_clipboard_reserve(TuiconSystemClipboard *clipboard,
     clipboard->data = data; clipboard->capacity = next; return true;
 }
 
-static bool tuicon_system_clipboard_transfer(TuiconSystemClipboard *clipboard,
+static bool tedit_system_clipboard_transfer(TeditSystemClipboard *clipboard,
                                              short revents) {
-    if (clipboard->kind == TUICON_CLIPBOARD_JOB_COPY &&
+    if (clipboard->kind == TEDIT_CLIPBOARD_JOB_COPY &&
         (revents & POLLOUT) != 0 && clipboard->fd >= 0) {
         while (clipboard->offset < clipboard->length) {
             ssize_t count = write(clipboard->fd, clipboard->data + clipboard->offset,
@@ -251,7 +251,7 @@ static bool tuicon_system_clipboard_transfer(TuiconSystemClipboard *clipboard,
         if (clipboard->offset == clipboard->length) {
             (void)close(clipboard->fd); clipboard->fd = -1;
         }
-    } else if (clipboard->kind == TUICON_CLIPBOARD_JOB_PASTE &&
+    } else if (clipboard->kind == TEDIT_CLIPBOARD_JOB_PASTE &&
                (revents & (POLLIN | POLLHUP)) != 0 && clipboard->fd >= 0) {
         uint8_t buffer[8192];
         while (true) {
@@ -259,7 +259,7 @@ static bool tuicon_system_clipboard_transfer(TuiconSystemClipboard *clipboard,
             if (count > 0) {
                 size_t wanted = clipboard->length + (size_t)count;
                 if (wanted < clipboard->length || wanted > clipboard->max_bytes ||
-                    !tuicon_system_clipboard_reserve(clipboard, wanted)) return false;
+                    !tedit_system_clipboard_reserve(clipboard, wanted)) return false;
                 memcpy(clipboard->data + clipboard->length, buffer, (size_t)count);
                 clipboard->length = wanted;
             } else if (count < 0 && errno == EINTR) {
@@ -274,63 +274,63 @@ static bool tuicon_system_clipboard_transfer(TuiconSystemClipboard *clipboard,
     return (revents & (POLLERR | POLLNVAL)) == 0;
 }
 
-TuiconClipboardProcessResult tuicon_system_clipboard_process(
-    TuiconSystemClipboard *clipboard, short revents) {
+TeditClipboardProcessResult tedit_system_clipboard_process(
+    TeditSystemClipboard *clipboard, short revents) {
     struct timespec now;
     int status;
     pid_t result;
-    TuiconClipboardJobKind completed_kind;
-    if (clipboard == NULL || clipboard->kind == TUICON_CLIPBOARD_JOB_NONE) {
-        return TUICON_CLIPBOARD_PROCESS_NONE;
+    TeditClipboardJobKind completed_kind;
+    if (clipboard == NULL || clipboard->kind == TEDIT_CLIPBOARD_JOB_NONE) {
+        return TEDIT_CLIPBOARD_PROCESS_NONE;
     }
-    if (!tuicon_system_clipboard_transfer(clipboard, revents)) {
-        tuicon_system_clipboard_cancel(clipboard, false);
-        return TUICON_CLIPBOARD_PROCESS_FAILED;
+    if (!tedit_system_clipboard_transfer(clipboard, revents)) {
+        tedit_system_clipboard_cancel(clipboard, false);
+        return TEDIT_CLIPBOARD_PROCESS_FAILED;
     }
     result = waitpid(clipboard->pid, &status, WNOHANG);
     if (result == clipboard->pid) {
         clipboard->pid = -1;
-        if (clipboard->kind == TUICON_CLIPBOARD_JOB_PASTE && clipboard->fd >= 0 &&
-            !tuicon_system_clipboard_transfer(clipboard, POLLIN | POLLHUP)) {
-            tuicon_system_clipboard_cancel(clipboard, false);
-            return TUICON_CLIPBOARD_PROCESS_FAILED;
+        if (clipboard->kind == TEDIT_CLIPBOARD_JOB_PASTE && clipboard->fd >= 0 &&
+            !tedit_system_clipboard_transfer(clipboard, POLLIN | POLLHUP)) {
+            tedit_system_clipboard_cancel(clipboard, false);
+            return TEDIT_CLIPBOARD_PROCESS_FAILED;
         }
         if (clipboard->fd >= 0) {
             (void)close(clipboard->fd); clipboard->fd = -1;
         }
         completed_kind = clipboard->kind;
-        clipboard->kind = TUICON_CLIPBOARD_JOB_NONE;
-        clipboard->backend = TUICON_CLIPBOARD_BACKEND_NONE;
+        clipboard->kind = TEDIT_CLIPBOARD_JOB_NONE;
+        clipboard->backend = TEDIT_CLIPBOARD_BACKEND_NONE;
         clipboard->offset = 0U;
         if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
             free(clipboard->data); clipboard->data = NULL;
             clipboard->length = 0U; clipboard->capacity = 0U;
-            return TUICON_CLIPBOARD_PROCESS_FAILED;
+            return TEDIT_CLIPBOARD_PROCESS_FAILED;
         }
-        if (completed_kind == TUICON_CLIPBOARD_JOB_COPY) {
+        if (completed_kind == TEDIT_CLIPBOARD_JOB_COPY) {
             free(clipboard->data); clipboard->data = NULL;
             clipboard->length = 0U; clipboard->capacity = 0U;
         }
-        return TUICON_CLIPBOARD_PROCESS_COMPLETE;
+        return TEDIT_CLIPBOARD_PROCESS_COMPLETE;
     }
     if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
         (now.tv_sec > clipboard->deadline.tv_sec ||
          (now.tv_sec == clipboard->deadline.tv_sec &&
           now.tv_nsec >= clipboard->deadline.tv_nsec))) {
-        tuicon_system_clipboard_cancel(clipboard, false);
-        return TUICON_CLIPBOARD_PROCESS_FAILED;
+        tedit_system_clipboard_cancel(clipboard, false);
+        return TEDIT_CLIPBOARD_PROCESS_FAILED;
     }
-    return TUICON_CLIPBOARD_PROCESS_NONE;
+    return TEDIT_CLIPBOARD_PROCESS_NONE;
 }
 
-const uint8_t *tuicon_system_clipboard_data(
-    const TuiconSystemClipboard *clipboard, size_t *length) {
+const uint8_t *tedit_system_clipboard_data(
+    const TeditSystemClipboard *clipboard, size_t *length) {
     if (length != NULL) *length = clipboard != NULL ? clipboard->length : 0U;
     return clipboard != NULL ? clipboard->data : NULL;
 }
 
-void tuicon_system_clipboard_clear_result(TuiconSystemClipboard *clipboard) {
-    if (clipboard == NULL || clipboard->kind != TUICON_CLIPBOARD_JOB_NONE) return;
+void tedit_system_clipboard_clear_result(TeditSystemClipboard *clipboard) {
+    if (clipboard == NULL || clipboard->kind != TEDIT_CLIPBOARD_JOB_NONE) return;
     free(clipboard->data); clipboard->data = NULL;
     clipboard->length = 0U; clipboard->capacity = 0U; clipboard->offset = 0U;
 }
