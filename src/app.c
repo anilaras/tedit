@@ -1149,6 +1149,9 @@ static bool tedit_app_finish_syntax_plugin(
     if (!tedit_syntax_plugin_load_identity(
             &app->pending_plugin_identity,
             &plugin, error, error_capacity)) {
+        /* The approved file changed or cannot be loaded; retrying the same approval cannot succeed. */
+        app->pending_plugin_active = false;
+        owner->editor.modal = TEDIT_EDITOR_MODAL_NONE;
         return false;
     }
     if (!tedit_app_plugin_identity_same(
