@@ -410,6 +410,24 @@ static bool test_app_quit_cancel_through_browser(void) {
     return test_app_finish_child(child, master, &exited_early) && steps && !exited_early;
 }
 
+/*
+ * A bracketed paste is inserted as one edit: a single undo removes all of it.
+ * It used to be one undo step per pasted byte.
+ */
+static bool test_app_paste_single_undo(void) {
+    int master;
+    pid_t child;
+    bool exited_early = true, steps;
+    test_app_screen_reset();
+    if (!test_app_spawn_pty(&master, &child)) return false;
+    steps = test_app_pty_expect(master, "Text 1", 2000) &&
+            test_app_pty_send(master, "\x1b[200~PQXZ1\r\nPQXZ2\x1b[201~", "PQXZ2") &&
+            test_app_screen_contains("PQXZ1") &&
+            test_app_pty_send(master, "\x1a", NULL) &&
+            !test_app_screen_contains("PQXZ1") && !test_app_screen_contains("PQXZ");
+    return test_app_finish_child(child, master, &exited_early) && steps && !exited_early;
+}
+
 bool test_app(void) {
     char temporary[] = "/tmp/tedit-app-config-XXXXXX";
     char directory[TEDIT_FILE_PATH_CAPACITY];
@@ -440,7 +458,8 @@ bool test_app(void) {
     }
     ok = test_app_enable_persistent_test_plugin(
              temporary, marker, sizeof(marker)) &&
-         test_app_editor_default() && test_app_quit_cancel_through_browser();
+         test_app_editor_default() && test_app_quit_cancel_through_browser() &&
+         test_app_paste_single_undo();
     result = snprintf(
         directory, sizeof(directory), "%s/tedit", temporary);
     if (result >= 0 && (size_t)result < sizeof(directory)) {

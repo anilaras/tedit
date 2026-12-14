@@ -2355,8 +2355,44 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
     app->needs_redraw = true;
 }
 
+/*
+ * Bracketed paste arrives as one input event per byte.  Bytes the editor would
+ * insert as pasted text are collected and inserted with one edit, so a paste
+ * is one undo step instead of one per byte.  A paste longer than one batch
+ * becomes a few edits; a CR ending one batch still pairs with an LF that
+ * starts the next.
+ */
+typedef struct TeditAppPasteBatch {
+    TeditTab *tab;
+    size_t length;
+    uint8_t data[TEDIT_INPUT_EVENT_CAPACITY * 4U];
+} TeditAppPasteBatch;
+
+static void tedit_app_flush_paste(TeditApp *app, TeditAppPasteBatch *batch) {
+    TeditEditor *editor;
+    const uint8_t *data = batch->data;
+    size_t length = batch->length;
+    batch->length = 0U;
+    if (batch->tab == NULL || length == 0U) return;
+    editor = &batch->tab->editor;
+    if (editor->kind == TEDIT_EDITOR_TEXT && editor->paste_pending_cr && data[0] == (uint8_t)'\n') {
+        data++;
+        length--;
+    }
+    if (length > 0U) {
+        bool ends_with_cr = data[length - 1U] == (uint8_t)'\r';
+        (void)tedit_editor_paste(editor, data, length);
+        editor->paste_pending_cr = editor->kind == TEDIT_EDITOR_TEXT && ends_with_cr;
+    }
+    editor->viewport_detached = false;
+    app->needs_redraw = true;
+}
+
 static void tedit_app_process_input(TeditApp *app) {
     TeditInputEvent event;
+    TeditAppPasteBatch batch;
+    batch.tab = NULL;
+    batch.length = 0U;
     while (tedit_input_next(&app->input, &event)) {
         TeditTab *tab = tedit_app_active_tab(app);
         if (tab != NULL) {
@@ -2369,9 +2405,27 @@ static void tedit_app_process_input(TeditApp *app) {
                     &tab->ui, &tab->emulator, &event) :
                 tedit_editor_ui_input_action(
                     &tab->ui, &tab->editor, &event);
+            bool is_paste = !app->file_browser.active && tab->kind != TEDIT_TAB_SERIAL &&
+                            tab->editor.kind == TEDIT_EDITOR_TEXT &&
+                            action == ACTION_EDITOR_INPUT && tab->editor.pending_input_paste;
+            if (is_paste && (batch.tab != tab ||
+                             batch.length + tab->editor.pending_input_length > sizeof(batch.data))) {
+                tedit_app_flush_paste(app, &batch);
+            }
+            if (is_paste) {
+                batch.tab = tab;
+                memcpy(batch.data + batch.length, tab->editor.pending_input,
+                       tab->editor.pending_input_length);
+                batch.length += tab->editor.pending_input_length;
+                tab->editor.pending_input_length = 0U;
+                tab->editor.pending_input_paste = false;
+                continue;
+            }
+            tedit_app_flush_paste(app, &batch);
             tedit_app_action(app, action);
         }
     }
+    tedit_app_flush_paste(app, &batch);
 }
 
 /*
