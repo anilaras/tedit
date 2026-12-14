@@ -65,7 +65,9 @@ bool test_lint(void) {
     if (!tedit_document_set(&document, source, sizeof(source) - 1U) ||
         !tedit_lint_start(&job, &document, TEDIT_SYNTAX_C,
                            error, sizeof(error)) ||
-        job.state != TEDIT_LINT_RUNNING) {
+        job.state != TEDIT_LINT_RUNNING ||
+        /* The output pipe must not leak into later helpers. */
+        (fcntl(job.output_fd, F_GETFD) & FD_CLOEXEC) == 0) {
         tedit_lint_destroy(&job); tedit_document_destroy(&document); goto done;
     }
     for (attempts = 0U; attempts < 50U && job.state == TEDIT_LINT_RUNNING;

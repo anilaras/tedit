@@ -60,6 +60,25 @@ TeditFileResult tedit_file_prepare_save_as(const char *path, TeditFileInfo *info
 TeditFileResult tedit_file_save(TeditDocument *document, TeditFileInfo *info,
                                   bool overwrite_conflict, char *error, size_t error_capacity);
 bool tedit_file_is_path_like(const char *text);
+/* Classifies by metadata only: the device is never opened (opening a serial
+ * port can toggle DTR/RTS). */
 bool tedit_file_is_tty_device(const char *path);
+
+/*
+ * Emergency recovery copies.  The directory is $XDG_STATE_HOME/tedit/recovery
+ * (fallback $HOME/.local/state/tedit/recovery; %LOCALAPPDATA%\tedit\recovery
+ * on Windows), created 0700 and required to be private to the current user.
+ * Files are created 0600 with O_CREAT|O_EXCL|O_NOFOLLOW and named
+ * <sanitized basename>.<UTC timestamp>.<pid>[-n].tedit-recovery.  The written
+ * path is returned in `path`.  Contents are the editor's bytes (UTF-8 text or
+ * raw HEX-editor bytes).  Only bounded local file I/O is performed.
+ */
+bool tedit_file_recovery_directory(char directory[TEDIT_FILE_PATH_CAPACITY],
+                                    char *error, size_t error_capacity);
+bool tedit_file_write_recovery(const uint8_t *data, size_t length, const char *original_path,
+                                char path[TEDIT_FILE_PATH_CAPACITY], char *error, size_t error_capacity);
+bool tedit_file_write_document_recovery(const TeditDocument *document, const TeditFileInfo *info,
+                                         char path[TEDIT_FILE_PATH_CAPACITY],
+                                         char *error, size_t error_capacity);
 
 #endif

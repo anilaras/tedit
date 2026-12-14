@@ -86,7 +86,13 @@ void tedit_serial_init(TeditSerial *serial) {
 }
 
 void tedit_serial_close(TeditSerial *serial) { if (serial != NULL && serial->fd >= 0) { (void)close(serial->fd); serial->fd = -1; serial->path[0] = '\0'; } }
-void tedit_serial_destroy(TeditSerial *serial) { if (serial == NULL) return; tedit_serial_close(serial); tedit_buffer_destroy(&serial->rx); tedit_buffer_destroy(&serial->tx); }
+void tedit_serial_destroy(TeditSerial *serial) {
+    if (serial == NULL) return;
+    /* Discard output stalled by flow control: otherwise close() can block
+     * for the driver's closing_wait (up to 30 s) while TEDIT shuts down. */
+    if (serial->fd >= 0) (void)tcflush(serial->fd, TCOFLUSH);
+    tedit_serial_close(serial); tedit_buffer_destroy(&serial->rx); tedit_buffer_destroy(&serial->tx);
+}
 
 static bool tedit_serial_apply(int fd, const TeditSerialConfig *config) {
     struct termios termios_state; speed_t speed; tcflag_t data_flag;
@@ -128,20 +134,28 @@ static bool tedit_serial_apply(int fd, const TeditSerialConfig *config) {
 #endif
 }
 
+/* Ports without modem-control lines (pseudo-terminals, some adapters) have
+ * nothing to deassert, so only an explicit request to assert is an error. */
+static bool tedit_serial_modem_lines_absent(const TeditSerialConfig *config) {
+    return !config->dtr && !config->rts &&
+           (errno == ENOTTY || errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP);
+}
+
+/* Always applied: Linux asserts DTR/RTS on open(), so the configured
+ * (default: deasserted) state must be written explicitly every time. */
 static bool tedit_serial_apply_modem_lines(int fd, const TeditSerialConfig *config) {
 #if defined(TIOCMGET) && defined(TIOCMSET) && defined(TIOCM_DTR) && defined(TIOCM_RTS)
     int modem_bits;
-    if (ioctl(fd, TIOCMGET, &modem_bits) != 0) return false;
+    if (ioctl(fd, TIOCMGET, &modem_bits) != 0) return tedit_serial_modem_lines_absent(config);
     if (config->dtr) modem_bits |= TIOCM_DTR;
     else modem_bits &= ~TIOCM_DTR;
     if (config->rts) modem_bits |= TIOCM_RTS;
     else modem_bits &= ~TIOCM_RTS;
-    return ioctl(fd, TIOCMSET, &modem_bits) == 0;
+    return ioctl(fd, TIOCMSET, &modem_bits) == 0 || tedit_serial_modem_lines_absent(config);
 #else
     (void)fd;
-    (void)config;
     errno = ENOTSUP;
-    return false;
+    return tedit_serial_modem_lines_absent(config);
 #endif
 }
 
@@ -150,7 +164,7 @@ bool tedit_serial_open(TeditSerial *serial, const char *path, const TeditSerialC
     if (serial == NULL || path == NULL || config == NULL || strlen(path) >= TEDIT_SERIAL_PATH_CAPACITY || !tedit_serial_config_valid(config)) { errno = EINVAL; goto failure; }
     fd = open(path, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0 || !tedit_serial_apply(fd, config) ||
-        ((config->dtr || config->rts) && !tedit_serial_apply_modem_lines(fd, config))) {
+        !tedit_serial_apply_modem_lines(fd, config)) {
         int saved = errno; if (fd >= 0) (void)close(fd); errno = saved; goto failure;
     }
     tedit_serial_close(serial);
@@ -174,8 +188,7 @@ bool tedit_serial_reconfigure(TeditSerial *serial, const TeditSerialConfig *conf
         goto failure;
     }
     if (!tedit_serial_apply(serial->fd, config)) goto failure;
-    if ((config->dtr != serial->config.dtr || config->rts != serial->config.rts) &&
-        !tedit_serial_apply_modem_lines(serial->fd, config)) goto failure;
+    if (!tedit_serial_apply_modem_lines(serial->fd, config)) goto failure;
     serial->config = *config;
     return true;
 failure:

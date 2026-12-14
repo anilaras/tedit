@@ -6,6 +6,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -458,9 +461,37 @@ static bool tedit_app_log_write_all(int fd, const uint8_t *data, size_t length) 
     return true;
 }
 
+/*
+ * Text HEX records: one "RX "/"TX " line per 512 bytes, so a full 4096-byte
+ * read is logged completely instead of being cut at the line buffer.
+ */
+bool tedit_app_capture_log_hex(int fd, const char *direction, const uint8_t *data, size_t length) {
+    enum { TEDIT_LOG_HEX_BYTES_PER_LINE = 512 };
+    static const char digits[] = "0123456789ABCDEF";
+    char line[4U + 3U * TEDIT_LOG_HEX_BYTES_PER_LINE + 1U];
+    size_t offset = 0U;
+    if (fd < 0 || direction == NULL || (data == NULL && length > 0U)) return false;
+    while (offset < length) {
+        size_t take = length - offset < TEDIT_LOG_HEX_BYTES_PER_LINE ?
+                      length - offset : TEDIT_LOG_HEX_BYTES_PER_LINE;
+        size_t index, used = 0U;
+        line[used++] = direction[0] == 'R' ? 'R' : 'T';
+        line[used++] = 'X';
+        line[used++] = ' ';
+        for (index = 0U; index < take; index++) {
+            uint8_t byte = data[offset + index];
+            line[used++] = digits[byte >> 4U];
+            line[used++] = digits[byte & 0x0fU];
+            line[used++] = ' ';
+        }
+        line[used++] = '\n';
+        if (!tedit_app_log_write_all(fd, (const uint8_t *)line, used)) return false;
+        offset += take;
+    }
+    return true;
+}
+
 static void tedit_app_log_bytes(TeditTab *tab, const char *direction, const uint8_t *data, size_t length) {
-    char line[2048];
-    size_t index, used = 0U;
     if (tab == NULL || tab->log_fd < 0 || data == NULL || length == 0U) return;
     if (tab->ui.log_raw) {
         uint8_t header[5];
@@ -472,14 +503,7 @@ static void tedit_app_log_bytes(TeditTab *tab, const char *direction, const uint
         (void)tedit_app_log_write_all(tab->log_fd, data, length);
         return;
     }
-    (void)snprintf(line, sizeof(line), "%s ", direction); used = strlen(line);
-    for (index = 0U; index < length && used + 4U < sizeof(line); index++) {
-        int result = snprintf(line + used, sizeof(line) - used, "%02X ", data[index]);
-        if (result < 0) return;
-        used += (size_t)result;
-    }
-    if (used + 1U < sizeof(line)) line[used++] = '\n';
-    (void)tedit_app_log_write_all(tab->log_fd, (const uint8_t *)line, used);
+    (void)tedit_app_capture_log_hex(tab->log_fd, direction, data, length);
 }
 
 static void tedit_app_receive_serial(void *context, const uint8_t *data, size_t length) {
@@ -499,13 +523,40 @@ static void tedit_app_receive_serial(void *context, const uint8_t *data, size_t 
     tedit_app_log_bytes(tab, "RX", data, length);
 }
 
+/*
+ * Opens (appends to) a capture log without following symlinks or blocking on
+ * a FIFO, and accepts only a regular file owned by this user.  New files are
+ * created 0600.
+ */
+int tedit_app_capture_log_open(const char *path) {
+    struct stat status;
+    int fd, saved;
+    if (path == NULL) return -1;
+    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK, 0600);
+    if (fd < 0) return -1;
+    if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode)) goto reject;
+#ifndef _WIN32
+    if (status.st_uid != geteuid()) { errno = EPERM; goto reject; }
+    {
+        int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0) goto reject;
+    }
+#endif
+    return fd;
+reject:
+    saved = errno == 0 ? EINVAL : errno;
+    (void)close(fd);
+    errno = saved;
+    return -1;
+}
+
 static bool tedit_app_log_open(TeditTab *tab) {
     char filename[64];
     int result, fd;
     if (tab == NULL) return false;
     result = snprintf(filename, sizeof(filename), "tedit-capture-tab-%u.log", tab->id);
     if (result < 0 || (size_t)result >= sizeof(filename)) return false;
-    fd = open(filename, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW, 0600);
+    fd = tedit_app_capture_log_open(filename);
     if (fd < 0) return false;
     tab->log_fd = fd;
     return true;
@@ -2308,6 +2359,92 @@ static void tedit_app_process_input(TeditApp *app) {
     }
 }
 
+/*
+ * Non-interactive exit (signal, hangup, I/O failure).  The interactive quit
+ * path only finishes once every editor tab is saved or discarded, so any tab
+ * still dirty at shutdown is written to a recovery file.
+ */
+static void tedit_app_request_exit(TeditApp *app, const char *reason) {
+    if (app->exit_reason == NULL) app->exit_reason = reason;
+    app->should_quit = true;
+}
+
+/* ---- Emergency recovery of unsaved editor tabs ------------------------ */
+
+typedef struct TeditAppRecovery {
+    size_t count;
+    bool written[TEDIT_TAB_CAPACITY];
+    char titles[TEDIT_TAB_CAPACITY][TEDIT_TAB_TITLE_CAPACITY];
+    char paths[TEDIT_TAB_CAPACITY][TEDIT_FILE_PATH_CAPACITY];
+    char errors[TEDIT_TAB_CAPACITY][TEDIT_FILE_ERROR_CAPACITY];
+} TeditAppRecovery;
+
+/* Static storage: nothing has to be allocated while the process exits. */
+static TeditAppRecovery tedit_app_recovery_report;
+
+/*
+ * Writes every editor tab that is still dirty at shutdown.  The interactive
+ * quit path only completes after each dirty tab was saved or discarded, so a
+ * dirty tab here means an exit by signal, hangup, or I/O failure.
+ */
+static void tedit_app_write_recovery(TeditApp *app, TeditAppRecovery *report) {
+    size_t index;
+    memset(report, 0, sizeof(*report));
+    for (index = 0U; index < app->tab_count; index++) {
+        TeditTab *tab = &app->tabs[index];
+        size_t slot = report->count;
+        if (tab->kind == TEDIT_TAB_SERIAL || !tedit_document_is_dirty(&tab->editor.document)) continue;
+        (void)snprintf(report->titles[slot], sizeof(report->titles[slot]), "%s", tab->title);
+        report->written[slot] = tedit_file_write_document_recovery(
+            &tab->editor.document, &tab->editor.file, report->paths[slot],
+            report->errors[slot], sizeof(report->errors[slot]));
+        report->count++;
+    }
+}
+
+/* Runs after the terminal is restored so the report is readable. */
+static int tedit_app_report_exit(const TeditAppRecovery *report, const char *reason) {
+    size_t index;
+    if (reason == NULL && report->count == 0U) return 0;
+    if (reason == NULL) reason = "unexpected exit";
+    (void)fprintf(stderr, "tedit: %s.\n", reason);
+    for (index = 0U; index < report->count; index++) {
+        if (report->written[index]) {
+            (void)fprintf(stderr, "tedit: unsaved changes in \"%s\" were written to %s\n",
+                          report->titles[index], report->paths[index]);
+        } else {
+            (void)fprintf(stderr, "tedit: could not write a recovery copy of \"%s\": %s\n",
+                          report->titles[index], report->errors[index]);
+        }
+    }
+    return 1;
+}
+
+/* SIGTSTP: give the terminal back to the shell before stopping. */
+static int tedit_app_suspend(TeditApp *app) {
+#ifndef _WIN32
+    tedit_terminal_restore(&app->terminal);
+    (void)raise(SIGSTOP);
+    return TEDIT_TERMINAL_SIGNAL_RESUMED;
+#else
+    (void)app;
+    return 0;
+#endif
+}
+
+/* SIGCONT: the shell may have changed modes and screens while stopped. */
+static void tedit_app_resume(TeditApp *app) {
+    char error[160];
+    int input_fd = app->terminal.input_fd, output_fd = app->terminal.output_fd;
+    tedit_terminal_restore(&app->terminal);
+    if (!tedit_terminal_start(&app->terminal, input_fd, output_fd, error, sizeof(error))) {
+        tedit_app_request_exit(app, "terminal setup failed after resume");
+        return;
+    }
+    app->renderer.force_full = true;
+    app->needs_redraw = true;
+}
+
 static void tedit_app_redraw(TeditApp *app) {
     TeditTabLabel labels[TEDIT_TAB_CAPACITY];
     TeditTab *tab;
@@ -2344,21 +2481,26 @@ static void tedit_app_redraw(TeditApp *app) {
             tab->ui.cursor_style);
     }
     if (tedit_renderer_present(&app->renderer, app->terminal.output_fd)) app->needs_redraw = false;
-    else app->should_quit = true;
+    else tedit_app_request_exit(app, "terminal output failed");
 }
 
 static void tedit_app_process_serial_event(TeditApp *app, size_t tab_index, short revents) {
     TeditTab *tab = &app->tabs[tab_index];
     char error[160];
+    bool hangup = (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
     if (tab->kind != TEDIT_TAB_SERIAL) return;
-    if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-        tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, "Serial device disconnected."); app->needs_redraw = true; return;
-    }
-    if ((revents & POLLIN) != 0) {
-        if (!tedit_serial_read_available(&tab->serial, tedit_app_receive_serial, tab, error, sizeof(error))) {
-            tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error);
-        }
+    /* Drain bytes received before an unplug/hangup before closing the port. */
+    if ((revents & POLLNVAL) == 0 && (revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+        bool read_ok = tedit_serial_read_available(&tab->serial, tedit_app_receive_serial, tab,
+                                                    error, sizeof(error));
         app->needs_redraw = true;
+        if (!read_ok && !hangup) {
+            tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error); return;
+        }
+    }
+    if (hangup) {
+        tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, "Serial device disconnected.");
+        app->needs_redraw = true; return;
     }
     if ((revents & POLLOUT) != 0 && !tedit_serial_flush(&tab->serial, error, sizeof(error))) {
         tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error); app->needs_redraw = true;
@@ -2592,15 +2734,29 @@ static int tedit_app_run_allocated(TeditApp *app_state,
             }
         }
         tedit_app_redraw(&app); result = poll(fds, count, TEDIT_POLL_TIMEOUT_MS);
-        if (result < 0 && errno != EINTR) { tedit_ui_set_status(&tedit_app_active_tab(&app)->ui, "poll failed; exiting."); app.should_quit = true; }
+        if (result < 0 && errno != EINTR) tedit_app_request_exit(&app, "poll failed");
         signals = tedit_terminal_take_signals();
-        if ((signals & 2) != 0) app.should_quit = true;
-        if ((signals & 1) != 0 && tedit_terminal_refresh_size(&app.terminal) &&
+        if ((signals & TEDIT_TERMINAL_SIGNAL_TERMINATE) != 0) {
+            tedit_app_request_exit(&app, "terminated by signal");
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_SUSPEND) != 0 && !app.should_quit) {
+            signals |= tedit_app_suspend(&app);
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_RESUMED) != 0 && !app.should_quit) {
+            tedit_app_resume(&app);
+            signals |= TEDIT_TERMINAL_SIGNAL_RESIZE;
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_QUIT_REQUEST) != 0 && !app.should_quit) {
+            tedit_app_action(&app, ACTION_QUIT);
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_RESIZE) != 0 && tedit_terminal_refresh_size(&app.terminal) &&
             tedit_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows)) {
             if (tedit_app_resize_emulators(&app)) app.needs_redraw = true;
             else tedit_ui_set_status(&tedit_app_active_tab(&app)->ui, "Terminal screen resize failed.");
         }
-        if (result > 0 && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) app.should_quit = true;
+        if (result > 0 && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            tedit_app_request_exit(&app, "terminal hung up");
+        }
         if (result > 0 && (fds[0].revents & POLLIN) != 0) {
             /* Read only what the decoder can queue; unread bytes wait in the terminal for the next pass. */
             size_t room = tedit_input_room(&app.input);
@@ -2657,14 +2813,22 @@ static int tedit_app_run_allocated(TeditApp *app_state,
         else tedit_input_expire(&app.input, TEDIT_POLL_TIMEOUT_MS);
         tedit_app_process_input(&app);
     }
+    /*
+     * Recovery copies come first: on Windows, restoring the console releases
+     * a pending close/logoff event and the process may end right afterwards.
+     * The terminal is then restored before serial ports are closed, because
+     * close() can wait for a transmit queue stalled by flow control.
+     */
+    tedit_app_write_recovery(&app, &tedit_app_recovery_report);
+    tedit_terminal_restore(&app.terminal);
     for (size_t index = 0U; index < app.tab_count; index++) tedit_app_tab_destroy(&app.tabs[index]);
     free(app.clipboard.data);
     tedit_system_clipboard_destroy(&app.system_clipboard);
     tedit_file_browser_destroy(&app.file_browser);
-    tedit_renderer_destroy(&app.renderer); tedit_terminal_restore(&app.terminal);
+    tedit_renderer_destroy(&app.renderer);
     tedit_app_unload_plugins(&app);
+    return tedit_app_report_exit(&tedit_app_recovery_report, app.exit_reason);
 #undef app
-    return 0;
 }
 
 int tedit_app_run(const TeditAppOptions *options) {

@@ -17,10 +17,48 @@ always remains the fallback.
 ## Files
 
 File saves use a temporary file in the target directory, complete writes,
-`fsync()`, mode preservation, atomic `rename()`, and directory `fsync()`.
-TEDIT records device/inode/mtime/size and requires an explicit decision if the
-file changed. Symlink paths are resolved to their canonical regular-file target
-before opening and the symlink itself is not replaced.
+owner/group (`fchown`) and mode preservation, `fsync()`, atomic `rename()`,
+and directory `fsync()`. TEDIT records device/inode/mtime/size and requires an
+explicit decision if the file changed. Symlink paths are resolved to their
+canonical regular-file target before opening and the symlink itself is not
+replaced.
+
+If replacing the inode would change the file's identity (hard links, an owner
+or group the user cannot assign, e.g. editing another user's file via `sudo`
+without root, a non-writable directory, a refused rename), TEDIT saves in
+place: the target is reopened with `O_NOFOLLOW|O_NONBLOCK` and must still be
+the same regular file, the complete new content is first made durable in a
+recovery copy, space is reserved, and only then is the file overwritten and
+truncated. In-place saves keep ACLs and extended attributes; the replacement
+path keeps owner, group, and mode but not ACLs or extended attributes.
+
+## Recovery copies
+
+On a non-interactive exit (SIGTERM/SIGHUP/SIGINT, terminal hangup, terminal
+I/O or `poll()` failure, Windows console close/logoff/shutdown) every dirty
+editor tab is written before the terminal is restored, and the written paths
+are printed to stderr afterwards. The directory is
+`$XDG_STATE_HOME/tedit/recovery` (fallback `$HOME/.local/state/tedit/recovery`;
+`%LOCALAPPDATA%\tedit\recovery` on Windows). Missing components are created
+`0700`; the final directory is opened with `O_DIRECTORY|O_NOFOLLOW`, must be
+owned by the effective user, and is tightened to `0700` if wider. Files are
+created with `openat(O_CREAT|O_EXCL|O_NOFOLLOW)`, mode `0600`, named
+`<sanitized basename>.<UTC timestamp>.<pid>[-n].tedit-recovery` (basename
+restricted to `[A-Za-z0-9._-]`, never hidden), and `fsync()`ed. Only bounded
+local file I/O is done and no memory is allocated for the copy.
+
+## Capture logs and serial ports
+
+Capture logs are opened with `O_NOFOLLOW|O_NONBLOCK|O_NOCTTY|O_CLOEXEC`, so a
+symlink or FIFO planted under the log name is refused without blocking; the
+result must be a regular file owned by the user, and new logs are `0600`.
+HEX text records are split into 512-byte lines so no received bytes are lost.
+
+The configured DTR/RTS state (default: deasserted) is applied on every open
+and reconfigure, because Linux asserts both lines on `open()`. Command-line
+operands are classified without opening devices (`S_ISCHR` plus the resolved
+`tty*`/`cu.*`/`rfcomm*`/`/dev/pts/` name), so classification cannot pulse
+modem lines or trigger device side effects.
 
 The built-in file browser used for documents and syntax extensions does not
 invoke a shell. It canonicalizes directory changes and bounds both the entry
@@ -53,8 +91,13 @@ loader, persistent plugin trust store, and external process helpers.
 
 TEDIT does not call `system()`, `popen()`, or a command shell. Optional
 clipboard helpers and linters are launched with `fork()` plus `execvp()` and
-fixed argument arrays. Pipes are nonblocking and handled by the main `poll()`
-loop.
+fixed argument arrays. Pipes are nonblocking, close-on-exec on both ends
+before `fork()`, and handled by the main `poll()` loop. A helper's stdin,
+stdout, and stderr are its data pipe or `/dev/null`, never the TUI terminal;
+children restore the default SIGPIPE disposition and an empty signal mask.
+TEDIT itself ignores SIGPIPE, does not write to a helper pipe after `poll()`
+reported POLLERR/POLLHUP, and treats a copy helper that exits before reading
+all bytes as a failed copy.
 
 External lint is capped at 10 seconds and 1 MiB of output. Candidate tools are
 Clang/cc/GCC for C/C++ and Ruff/Pyflakes for Python. Built-in lint remains
@@ -146,7 +189,10 @@ ignored rather than executed as their plain form.
 
 Signal handlers only set flags. Controlled cleanup happens in normal code and
 restores saved termios state, mouse mode, bracketed paste mode, physical cursor,
-and alternate-screen state. Cleanup functions are idempotent.
+and alternate-screen state. Cleanup functions are idempotent. SIGTSTP restores
+the terminal before the process stops; SIGCONT re-enters raw mode and redraws.
+The terminal is restored before serial ports are closed, and ports discard
+stalled output first, so shutdown cannot hang on hardware flow control.
 
 Do not run TEDIT as root to bypass serial permissions. Grant the normal user
 the minimum device access appropriate for the operating system.

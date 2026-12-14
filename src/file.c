@@ -12,7 +12,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+#ifdef _WIN32
+#include <wchar.h>
+#endif
 
 static void tedit_file_error(char *error, size_t capacity, const char *prefix) {
     tedit_error_message(error, capacity, prefix, errno);
@@ -444,19 +449,224 @@ static bool tedit_file_parent(const char *path, char *directory, size_t director
     memcpy(directory, path, length); directory[length] = '\0'; return true;
 }
 
+static void tedit_file_message(char *error, size_t error_capacity, const char *message) {
+    if (error != NULL && error_capacity > 0U) (void)snprintf(error, error_capacity, "%s", message);
+}
+
+static const char tedit_file_changed_message[] =
+    "File changed while saving; confirm overwrite, reload, or save as.";
+
+#ifndef _WIN32
+static bool tedit_file_sync_directory(const char *directory, char *error, size_t error_capacity) {
+    int directory_fd = open(directory, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    if (directory_fd < 0 || fsync(directory_fd) != 0) {
+        int saved = errno;
+        if (directory_fd >= 0) (void)close(directory_fd);
+        errno = saved;
+        tedit_file_error(error, error_capacity, "File saved but directory synchronization failed");
+        return false;
+    }
+    if (close(directory_fd) != 0) {
+        tedit_file_error(error, error_capacity, "File saved but directory close failed");
+        return false;
+    }
+    return true;
+}
+#endif
+
+/*
+ * Default strategy: write a temporary file beside the target, flush it, and
+ * atomically rename it over the target.  `current` describes the existing
+ * target (POSIX only).  When the replacement cannot keep the owner/group or
+ * the directory refuses the new name, *use_in_place asks the caller to fall
+ * back to tedit_file_store_in_place(); nothing has been modified then.
+ */
+static TeditFileResult tedit_file_store_replace(const TeditFileInfo *info, const struct stat *current,
+                                                  const uint8_t *data, size_t length,
+                                                  bool overwrite_conflict, bool *use_in_place,
+                                                  char *error, size_t error_capacity) {
+    char directory[TEDIT_FILE_PATH_CAPACITY], temporary[TEDIT_FILE_PATH_CAPACITY];
+    mode_t mode = current != NULL ? (mode_t)(current->st_mode & 07777U) : info->existed ? info->mode : 0600;
+    int fd, result, saved;
+    *use_in_place = false;
+    if (!tedit_file_parent(info->real_path, directory, sizeof(directory))) {
+        tedit_file_message(error, error_capacity, "Save path is too long.");
+        return TEDIT_FILE_IO_ERROR;
+    }
+    result = snprintf(temporary, sizeof(temporary), "%s/.tedit-save-XXXXXX", directory);
+    if (result < 0 || (size_t)result >= sizeof(temporary)) {
+        tedit_file_message(error, error_capacity, "Save path is too long.");
+        return TEDIT_FILE_IO_ERROR;
+    }
+    fd = mkstemp(temporary);
+    if (fd < 0) {
+        if (current != NULL && (errno == EACCES || errno == EPERM || errno == EROFS)) {
+            *use_in_place = true; /* e.g. writable file in a read-only directory */
+            return TEDIT_FILE_IO_ERROR;
+        }
+        tedit_file_error(error, error_capacity, "Cannot create temporary save file");
+        return TEDIT_FILE_IO_ERROR;
+    }
+#ifndef _WIN32
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (current != NULL) {
+        struct stat created;
+        if (fstat(fd, &created) != 0) goto write_failed;
+        /* Ownership must survive the new inode (e.g. root editing a user's file). */
+        if ((created.st_uid != current->st_uid || created.st_gid != current->st_gid) &&
+            fchown(fd, current->st_uid, current->st_gid) != 0) {
+            if (errno != EPERM) goto write_failed;
+            (void)close(fd); (void)unlink(temporary);
+            *use_in_place = true;
+            return TEDIT_FILE_IO_ERROR;
+        }
+    }
+#endif
+    /* fchmod follows fchown, which may clear set-ID bits. */
+    if (fchmod(fd, mode) != 0 || !tedit_file_write_all(fd, data, length) || fsync(fd) != 0) goto write_failed;
+    result = close(fd);
+    fd = -1;
+    if (result != 0) goto write_failed;
+    if (!overwrite_conflict && !tedit_file_current_matches(info)) {
+        (void)unlink(temporary);
+        tedit_file_message(error, error_capacity, tedit_file_changed_message);
+        return TEDIT_FILE_CONFLICT;
+    }
+    if (rename(temporary, info->real_path) != 0) {
+        saved = errno;
+        (void)unlink(temporary);
+        if (current != NULL && (saved == EACCES || saved == EPERM || saved == EBUSY)) {
+            *use_in_place = true; /* sticky directory, bind-mounted file, ... */
+            return TEDIT_FILE_IO_ERROR;
+        }
+        errno = saved;
+        tedit_file_error(error, error_capacity, "Cannot replace destination file");
+        return TEDIT_FILE_IO_ERROR;
+    }
+#ifndef _WIN32
+    if (!tedit_file_sync_directory(directory, error, error_capacity)) return TEDIT_FILE_IO_ERROR;
+#endif
+    return TEDIT_FILE_OK;
+write_failed:
+    saved = errno;
+    if (fd >= 0) (void)close(fd);
+    (void)unlink(temporary);
+    errno = saved;
+    tedit_file_error(error, error_capacity, "Cannot write file safely");
+    return TEDIT_FILE_IO_ERROR;
+}
+
+#ifndef _WIN32
+/*
+ * Fallback that keeps the inode (owner, group, hard links, ACLs, xattrs):
+ * the complete new content is first written and fsync()ed to a private
+ * recovery copy, space for growth is reserved, and only then is the target
+ * overwritten from offset zero and truncated to the new length.  If the
+ * overwrite fails, the recovery copy is kept and named in the error.
+ */
+static TeditFileResult tedit_file_store_in_place(const TeditFileInfo *info, const struct stat *expected,
+                                                   const uint8_t *data, size_t length,
+                                                   bool overwrite_conflict,
+                                                   char *error, size_t error_capacity) {
+    char safety[TEDIT_FILE_PATH_CAPACITY], detail[TEDIT_FILE_ERROR_CAPACITY];
+    struct stat status;
+    int fd, flags, saved;
+    fd = open(info->real_path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY | O_NONBLOCK);
+    if (fd < 0) {
+        tedit_file_error(error, error_capacity, "Cannot open file for in-place save");
+        return TEDIT_FILE_IO_ERROR;
+    }
+    if (fstat(fd, &status) != 0 || !S_ISREG(status.st_mode) ||
+        status.st_dev != expected->st_dev || status.st_ino != expected->st_ino) {
+        (void)close(fd);
+        tedit_file_message(error, error_capacity, tedit_file_changed_message);
+        return TEDIT_FILE_CONFLICT;
+    }
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) != 0) {
+        saved = errno; (void)close(fd); errno = saved;
+        tedit_file_error(error, error_capacity, "Cannot open file for in-place save");
+        return TEDIT_FILE_IO_ERROR;
+    }
+    if (!overwrite_conflict && !tedit_file_current_matches(info)) {
+        (void)close(fd);
+        tedit_file_message(error, error_capacity, tedit_file_changed_message);
+        return TEDIT_FILE_CONFLICT;
+    }
+    if (!tedit_file_write_recovery(data, length, info->real_path, safety, detail, sizeof(detail))) {
+        (void)close(fd);
+        if (error != NULL && error_capacity > 0U) {
+            (void)snprintf(error, error_capacity, "In-place save needs a safety copy: %s", detail);
+        }
+        return TEDIT_FILE_IO_ERROR;
+    }
+    if (status.st_size >= 0 && (uintmax_t)status.st_size < (uintmax_t)length) {
+        /* Reserve only beyond the old end so no existing byte is touched yet. */
+        int reserve = posix_fallocate(fd, status.st_size, (off_t)(length - (size_t)status.st_size));
+        if (reserve == ENOSPC || reserve == EFBIG
+#ifdef EDQUOT
+            || reserve == EDQUOT
+#endif
+            ) {
+            (void)close(fd); (void)unlink(safety);
+            errno = reserve;
+            tedit_file_error(error, error_capacity, "Not enough space to save in place");
+            return TEDIT_FILE_IO_ERROR;
+        }
+    }
+    if (lseek(fd, 0, SEEK_SET) != 0 || !tedit_file_write_all(fd, data, length) ||
+        ftruncate(fd, (off_t)length) != 0 || fsync(fd) != 0) {
+        saved = errno; (void)close(fd);
+        goto failed;
+    }
+    if (close(fd) != 0) { saved = errno; goto failed; }
+    (void)unlink(safety);
+    return TEDIT_FILE_OK;
+failed:
+    if (error != NULL && error_capacity > 0U) {
+        (void)snprintf(error, error_capacity, "In-place save failed (%s); text kept in %s",
+                       strerror(saved), safety);
+    }
+    return TEDIT_FILE_IO_ERROR;
+}
+#endif
+
+static TeditFileResult tedit_file_store(const TeditFileInfo *info, const uint8_t *data, size_t length,
+                                          bool overwrite_conflict, char *error, size_t error_capacity) {
+    bool use_in_place = false;
+    TeditFileResult result;
+#ifndef _WIN32
+    struct stat current;
+    bool have_current;
+    memset(&current, 0, sizeof(current));
+    have_current = info->existed && stat(info->real_path, &current) == 0 && S_ISREG(current.st_mode);
+    /* A new inode would split this name from the file's other hard links. */
+    if (have_current && current.st_nlink > 1) {
+        return tedit_file_store_in_place(info, &current, data, length, overwrite_conflict,
+                                          error, error_capacity);
+    }
+    result = tedit_file_store_replace(info, have_current ? &current : NULL, data, length,
+                                       overwrite_conflict, &use_in_place, error, error_capacity);
+    if (use_in_place) {
+        result = tedit_file_store_in_place(info, &current, data, length, overwrite_conflict,
+                                            error, error_capacity);
+    }
+#else
+    result = tedit_file_store_replace(info, NULL, data, length, overwrite_conflict, &use_in_place,
+                                       error, error_capacity);
+#endif
+    return result;
+}
+
 TeditFileResult tedit_file_save(TeditDocument *document, TeditFileInfo *info,
                                   bool overwrite_conflict, char *error, size_t error_capacity) {
     uint8_t *utf8 = NULL, *encoded = NULL;
     const uint8_t *output;
-    size_t output_length, encoded_length = 0U, prefix = 0U;
+    size_t output_length, encoded_length = 0U;
     size_t conversion_limit = 0U;
-    char directory[TEDIT_FILE_PATH_CAPACITY], temporary[TEDIT_FILE_PATH_CAPACITY];
     struct stat status;
-    int fd = -1, directory_fd = -1, result;
-    bool ok = false;
-    TeditFileResult failure = TEDIT_FILE_IO_ERROR;
+    TeditFileResult result;
     if (document == NULL || info == NULL || !info->has_path) return TEDIT_FILE_INVALID;
-    temporary[0] = '\0';
     if (!overwrite_conflict && !tedit_file_current_matches(info)) {
         if (error != NULL && error_capacity > 0U) {
             (void)snprintf(error, error_capacity, "File changed on disk; confirm overwrite, reload, or save as.");
@@ -513,71 +723,18 @@ TeditFileResult tedit_file_save(TeditDocument *document, TeditFileInfo *info,
         output = encoded; output_length = encoded_length;
 #endif
     }
-    if (!tedit_file_parent(info->real_path, directory, sizeof(directory))) goto cleanup;
-    result = snprintf(temporary, sizeof(temporary), "%s/.tedit-save-XXXXXX", directory);
-    if (result < 0 || (size_t)result >= sizeof(temporary)) goto cleanup;
-    fd = mkstemp(temporary);
-    if (fd < 0) { tedit_file_error(error, error_capacity, "Cannot create temporary save file"); goto cleanup; }
-#ifndef _WIN32
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
-#endif
-    if (fchmod(fd, info->existed ? info->mode : 0600) != 0 ||
-        !tedit_file_write_all(fd, output + prefix, output_length - prefix) ||
-        fsync(fd) != 0 || close(fd) != 0) {
-        int saved = errno;
-        (void)close(fd); fd = -1; errno = saved;
-        tedit_file_error(error, error_capacity, "Cannot write file safely"); goto cleanup;
-    }
-    fd = -1;
-    if (!overwrite_conflict && !tedit_file_current_matches(info)) {
-        if (error != NULL && error_capacity > 0U) {
-            (void)snprintf(
-                error, error_capacity,
-                "File changed while saving; confirm overwrite, reload, or save as.");
+    result = tedit_file_store(info, output, output_length, overwrite_conflict, error, error_capacity);
+    if (result == TEDIT_FILE_OK) {
+        if (stat(info->real_path, &status) != 0) {
+            tedit_file_error(error, error_capacity, "File saved but metadata refresh failed");
+            result = TEDIT_FILE_IO_ERROR;
+        } else {
+            info->existed = true; tedit_file_record_stat(info, &status);
+            tedit_document_mark_clean(document);
         }
-        failure = TEDIT_FILE_CONFLICT;
-        goto cleanup;
     }
-    if (rename(temporary, info->real_path) != 0) {
-        tedit_file_error(error, error_capacity, "Cannot replace destination file"); goto cleanup;
-    }
-    temporary[0] = '\0';
-#ifndef _WIN32
-#ifdef O_DIRECTORY
-    directory_fd = open(directory, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
-#else
-    directory_fd = open(directory, O_RDONLY | O_CLOEXEC);
-#endif
-    if (directory_fd < 0) {
-        tedit_file_error(error, error_capacity,
-                          "File saved but directory synchronization failed");
-        goto cleanup;
-    }
-    if (fsync(directory_fd) != 0) {
-        (void)close(directory_fd); directory_fd = -1;
-        tedit_file_error(error, error_capacity,
-                          "File saved but directory synchronization failed");
-        goto cleanup;
-    }
-    if (close(directory_fd) != 0) {
-        directory_fd = -1;
-        tedit_file_error(error, error_capacity,
-                          "File saved but directory close failed");
-        goto cleanup;
-    }
-    directory_fd = -1;
-#endif
-    if (stat(info->real_path, &status) != 0) {
-        tedit_file_error(error, error_capacity, "File saved but metadata refresh failed"); goto cleanup;
-    }
-    info->existed = true; tedit_file_record_stat(info, &status);
-    tedit_document_mark_clean(document); ok = true;
-cleanup:
-    if (fd >= 0) (void)close(fd);
-    if (directory_fd >= 0) (void)close(directory_fd);
-    if (!ok && temporary[0] != '\0') (void)unlink(temporary);
     free(utf8); free(encoded);
-    return ok ? TEDIT_FILE_OK : failure;
+    return result;
 }
 
 bool tedit_file_is_path_like(const char *text) {
@@ -595,14 +752,238 @@ bool tedit_file_is_tty_device(const char *path) {
 #ifdef _WIN32
     return tedit_win_com_name(path, NULL);
 #else
+    /*
+     * Never open() the candidate: opening a serial port asserts DTR/RTS on
+     * many drivers (resetting attached boards) and opening other character
+     * devices can have side effects of its own.  Serial and terminal device
+     * nodes are recognised by type and by their resolved name instead.
+     */
+    char resolved[TEDIT_FILE_PATH_CAPACITY];
     struct stat status;
-    int fd;
-    bool tty;
-    if (path == NULL || stat(path, &status) != 0 || !S_ISCHR(status.st_mode)) return false;
-    fd = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0) return false;
-    tty = isatty(fd) != 0;
-    (void)close(fd);
-    return tty;
+    const char *name;
+    if (path == NULL || stat(path, &status) != 0 || !S_ISCHR(status.st_mode) ||
+        realpath(path, resolved) == NULL) return false;
+    if (strncmp(resolved, "/dev/pts/", 9U) == 0) return true;
+    name = strrchr(resolved, '/');
+    name = name != NULL ? name + 1 : resolved;
+    return strncmp(name, "tty", 3U) == 0 || strncmp(name, "cu.", 3U) == 0 ||
+           strncmp(name, "rfcomm", 6U) == 0;
 #endif
+}
+
+/* ---- Emergency recovery copies ---------------------------------------- */
+
+#ifdef _WIN32
+/* Provided by platform_windows.c (see windows_internal.h). */
+wchar_t *tedit_windows_wide(const char *text);
+char *tedit_windows_utf8(const wchar_t *text);
+#define TEDIT_FILE_SEPARATOR "\\"
+#else
+#define TEDIT_FILE_SEPARATOR "/"
+#endif
+
+static bool tedit_file_is_directory(const char *path) {
+    struct stat status;
+    return stat(path, &status) == 0 && S_ISDIR(status.st_mode);
+}
+
+static int tedit_file_make_directory(const char *path) {
+#ifdef _WIN32
+    wchar_t *wide = tedit_windows_wide(path);
+    int result;
+    if (wide == NULL) return -1;
+    result = _wmkdir(wide);
+    free(wide);
+    return result;
+#else
+    return mkdir(path, 0700);
+#endif
+}
+
+/* Creates every missing component of an absolute path; new ones are private. */
+static bool tedit_file_make_directories(char *path) {
+    size_t index, length = strlen(path);
+    for (index = 1U; index <= length; index++) {
+        char separator = path[index];
+        if (separator != '/' && separator != '\\' && separator != '\0') continue;
+        if (path[index - 1U] == '/' || path[index - 1U] == '\\' || path[index - 1U] == ':') continue;
+        path[index] = '\0';
+        if (tedit_file_make_directory(path) != 0 && errno != EEXIST && !tedit_file_is_directory(path)) {
+            path[index] = separator;
+            return false;
+        }
+        path[index] = separator;
+    }
+    return tedit_file_is_directory(path);
+}
+
+bool tedit_file_recovery_directory(char directory[TEDIT_FILE_PATH_CAPACITY],
+                                    char *error, size_t error_capacity) {
+    int result;
+#ifdef _WIN32
+    const wchar_t *wide = _wgetenv(L"LOCALAPPDATA");
+    char *base = wide != NULL ? tedit_windows_utf8(wide) : NULL;
+    if (base == NULL || base[0] == '\0') {
+        free(base);
+        tedit_file_message(error, error_capacity, "LOCALAPPDATA is not set; no recovery directory.");
+        return false;
+    }
+    result = snprintf(directory, TEDIT_FILE_PATH_CAPACITY, "%s\\tedit\\recovery", base);
+    free(base);
+#else
+    const char *state = getenv("XDG_STATE_HOME"), *home = getenv("HOME");
+    if (state != NULL && state[0] == '/') {
+        result = snprintf(directory, TEDIT_FILE_PATH_CAPACITY, "%s/tedit/recovery", state);
+    } else if (home != NULL && home[0] == '/') {
+        result = snprintf(directory, TEDIT_FILE_PATH_CAPACITY, "%s/.local/state/tedit/recovery", home);
+    } else {
+        tedit_file_message(error, error_capacity, "Neither XDG_STATE_HOME nor HOME is an absolute path.");
+        return false;
+    }
+#endif
+    if (result < 0 || (size_t)result >= TEDIT_FILE_PATH_CAPACITY) {
+        tedit_file_message(error, error_capacity, "Recovery directory path is too long.");
+        return false;
+    }
+    if (!tedit_file_make_directories(directory)) {
+        tedit_file_error(error, error_capacity, "Cannot create recovery directory");
+        return false;
+    }
+    return true;
+}
+
+/* Basename of the original file restricted to [A-Za-z0-9._-]; never hidden. */
+static void tedit_file_recovery_base(const char *original_path, char *base, size_t capacity) {
+    const char *name = NULL;
+    size_t used = 0U;
+    if (original_path != NULL) {
+        const char *slash = strrchr(original_path, '/');
+        const char *backslash = strrchr(original_path, '\\');
+        name = slash != NULL && (backslash == NULL || slash > backslash) ? slash + 1 :
+               backslash != NULL ? backslash + 1 : original_path;
+    }
+    if (name == NULL || name[0] == '\0') name = "untitled";
+    for (; *name != '\0' && used + 1U < capacity; name++) {
+        unsigned char byte = (unsigned char)*name;
+        bool safe = (byte >= (unsigned char)'a' && byte <= (unsigned char)'z') ||
+                    (byte >= (unsigned char)'A' && byte <= (unsigned char)'Z') ||
+                    (byte >= (unsigned char)'0' && byte <= (unsigned char)'9') ||
+                    byte == (unsigned char)'-' || byte == (unsigned char)'_' ||
+                    (byte == (unsigned char)'.' && used > 0U);
+        base[used++] = safe ? (char)byte : '_';
+    }
+    base[used] = '\0';
+}
+
+#ifndef _WIN32
+static int tedit_file_open_private_directory(const char *directory, char *error, size_t error_capacity) {
+    struct stat status;
+    int fd = open(directory, O_RDONLY | O_CLOEXEC | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) {
+        tedit_file_error(error, error_capacity, "Cannot open recovery directory");
+        return -1;
+    }
+    if (fstat(fd, &status) != 0 || !S_ISDIR(status.st_mode) || status.st_uid != geteuid() ||
+        ((status.st_mode & 077U) != 0U && fchmod(fd, 0700) != 0)) {
+        (void)close(fd);
+        tedit_file_message(error, error_capacity, "Recovery directory is not private to this user.");
+        return -1;
+    }
+    return fd;
+}
+#endif
+
+/* Creates a new recovery file; returns its descriptor or -1 with `error` set. */
+static int tedit_file_recovery_create(const char *original_path, char path[TEDIT_FILE_PATH_CAPACITY],
+                                      int *directory_fd, char *error, size_t error_capacity) {
+    char directory[TEDIT_FILE_PATH_CAPACITY], base[64], stamp[32], name[160];
+    time_t now = time(NULL);
+    struct tm *utc = gmtime(&now);
+    unsigned attempt;
+    int fd = -1;
+    path[0] = '\0'; *directory_fd = -1;
+    if (!tedit_file_recovery_directory(directory, error, error_capacity)) return -1;
+#ifndef _WIN32
+    *directory_fd = tedit_file_open_private_directory(directory, error, error_capacity);
+    if (*directory_fd < 0) return -1;
+#endif
+    tedit_file_recovery_base(original_path, base, sizeof(base));
+    if (utc == NULL || strftime(stamp, sizeof(stamp), "%Y%m%dT%H%M%SZ", utc) == 0U) {
+        (void)snprintf(stamp, sizeof(stamp), "%s", "unknown-time");
+    }
+    errno = EEXIST;
+    for (attempt = 0U; attempt < 100U && fd < 0 && errno == EEXIST; attempt++) {
+        int result = attempt == 0U ?
+            snprintf(name, sizeof(name), "%s.%s.%ld.tedit-recovery", base, stamp, (long)getpid()) :
+            snprintf(name, sizeof(name), "%s.%s.%ld-%u.tedit-recovery", base, stamp, (long)getpid(), attempt);
+        if (result < 0 || (size_t)result >= sizeof(name)) { errno = ENAMETOOLONG; break; }
+        result = snprintf(path, TEDIT_FILE_PATH_CAPACITY, "%s" TEDIT_FILE_SEPARATOR "%s", directory, name);
+        if (result < 0 || (size_t)result >= TEDIT_FILE_PATH_CAPACITY) { errno = ENAMETOOLONG; break; }
+#ifdef _WIN32
+        fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+#else
+        /* A new regular file: O_NONBLOCK only guards against surprises. */
+        fd = openat(*directory_fd, name,
+                    O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NOCTTY | O_NONBLOCK, 0600);
+#endif
+    }
+    if (fd < 0) {
+        int saved = errno;
+        if (*directory_fd >= 0) (void)close(*directory_fd);
+        *directory_fd = -1; path[0] = '\0'; errno = saved;
+        tedit_file_error(error, error_capacity, "Cannot create recovery file");
+    }
+    return fd;
+}
+
+/* Flushes and closes a recovery file; removes it again if anything failed. */
+static bool tedit_file_recovery_finish(int fd, int directory_fd, bool written,
+                                       char path[TEDIT_FILE_PATH_CAPACITY],
+                                       char *error, size_t error_capacity) {
+    int saved = errno;
+    if (written && fsync(fd) != 0) { written = false; saved = errno; }
+    if (close(fd) != 0 && written) { written = false; saved = errno; }
+#ifndef _WIN32
+    if (written && directory_fd >= 0) (void)fsync(directory_fd);
+    if (directory_fd >= 0) (void)close(directory_fd);
+#else
+    (void)directory_fd;
+#endif
+    if (!written) {
+        (void)unlink(path); path[0] = '\0'; errno = saved;
+        tedit_file_error(error, error_capacity, "Cannot write recovery file");
+    }
+    return written;
+}
+
+bool tedit_file_write_recovery(const uint8_t *data, size_t length, const char *original_path,
+                                char path[TEDIT_FILE_PATH_CAPACITY], char *error, size_t error_capacity) {
+    int directory_fd, fd;
+    if (path == NULL || (data == NULL && length > 0U)) return false;
+    fd = tedit_file_recovery_create(original_path, path, &directory_fd, error, error_capacity);
+    if (fd < 0) return false;
+    return tedit_file_recovery_finish(fd, directory_fd, tedit_file_write_all(fd, data, length),
+                                      path, error, error_capacity);
+}
+
+bool tedit_file_write_document_recovery(const TeditDocument *document, const TeditFileInfo *info,
+                                         char path[TEDIT_FILE_PATH_CAPACITY],
+                                         char *error, size_t error_capacity) {
+    uint8_t chunk[16384];
+    size_t offset = 0U;
+    bool written = true;
+    int directory_fd, fd;
+    if (document == NULL || path == NULL) return false;
+    fd = tedit_file_recovery_create(info != NULL && info->has_path ? info->real_path : NULL,
+                                    path, &directory_fd, error, error_capacity);
+    if (fd < 0) return false;
+    /* Copy piecewise: no allocation is needed while the process is exiting. */
+    while (written && offset < document->length) {
+        size_t wanted = document->length - offset < sizeof(chunk) ? document->length - offset : sizeof(chunk);
+        size_t copied = tedit_document_copy(document, offset, chunk, wanted);
+        if (copied == 0U) { errno = EIO; written = false; break; }
+        written = tedit_file_write_all(fd, chunk, copied);
+        offset += copied;
+    }
+    return tedit_file_recovery_finish(fd, directory_fd, written, path, error, error_capacity);
 }

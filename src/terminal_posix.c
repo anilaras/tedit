@@ -7,12 +7,22 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-enum { TEDIT_SIGNAL_RESIZE = 1, TEDIT_SIGNAL_EXIT = 2 };
-static volatile sig_atomic_t signal_flags;
+/*
+ * One flag per event: a read-modify-write of a shared bit mask in the main
+ * flow could overwrite a bit that a handler sets concurrently.  A flag is
+ * only cleared after it was observed as set, so a signal arriving between the
+ * read and the clear is coalesced with the one already being handled.
+ */
+static volatile sig_atomic_t resize_pending;
+static volatile sig_atomic_t terminate_pending;
+static volatile sig_atomic_t suspend_pending;
+static volatile sig_atomic_t resume_pending;
 
 static void tedit_terminal_signal_handler(int signal_number) {
-    if (signal_number == SIGWINCH) signal_flags |= TEDIT_SIGNAL_RESIZE;
-    else signal_flags |= TEDIT_SIGNAL_EXIT;
+    if (signal_number == SIGWINCH) resize_pending = 1;
+    else if (signal_number == SIGTSTP) suspend_pending = 1;
+    else if (signal_number == SIGCONT) resume_pending = 1;
+    else terminate_pending = 1;
 }
 
 bool tedit_terminal_write_all(int fd, const char *data, unsigned length) {
@@ -58,9 +68,26 @@ void tedit_terminal_install_signal_handlers(void) {
     (void)sigaction(SIGINT, &action, NULL);
     (void)sigaction(SIGTERM, &action, NULL);
     (void)sigaction(SIGHUP, &action, NULL);
+    (void)sigaction(SIGTSTP, &action, NULL);
+    (void)sigaction(SIGCONT, &action, NULL);
+    /* A clipboard helper or linter that exits early must produce EPIPE, not
+     * kill TEDIT with the terminal still raw and unsaved work in memory. */
+    action.sa_handler = SIG_IGN;
+    (void)sigaction(SIGPIPE, &action, NULL);
 }
 
-int tedit_terminal_take_signals(void) { int flags = (int)signal_flags; signal_flags = 0; return flags; }
+static int tedit_terminal_take_flag(volatile sig_atomic_t *flag, int bit) {
+    if (*flag == 0) return 0;
+    *flag = 0;
+    return bit;
+}
+
+int tedit_terminal_take_signals(void) {
+    return tedit_terminal_take_flag(&resize_pending, TEDIT_TERMINAL_SIGNAL_RESIZE) |
+           tedit_terminal_take_flag(&terminate_pending, TEDIT_TERMINAL_SIGNAL_TERMINATE) |
+           tedit_terminal_take_flag(&suspend_pending, TEDIT_TERMINAL_SIGNAL_SUSPEND) |
+           tedit_terminal_take_flag(&resume_pending, TEDIT_TERMINAL_SIGNAL_RESUMED);
+}
 
 bool tedit_terminal_refresh_size(TeditTerminal *terminal) {
     struct winsize size;

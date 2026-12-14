@@ -98,15 +98,28 @@ void tedit_system_clipboard_destroy(TeditSystemClipboard *clipboard) {
     clipboard->pid = -1; clipboard->fd = -1;
 }
 
+/*
+ * Helper stdio: the data pipe on one side and /dev/null everywhere else, so
+ * helper diagnostics never draw over the TUI and helpers never read the raw
+ * terminal.  SIGPIPE is ignored by TEDIT; restore the default for the child.
+ */
 static void tedit_system_clipboard_child(TeditClipboardJobKind kind,
                                           TeditClipboardBackend backend,
                                           bool binary, int data_fd) {
+    int null_fd = open("/dev/null", O_RDWR | O_NOCTTY);
+    sigset_t empty;
+    (void)signal(SIGPIPE, SIG_DFL);
+    (void)sigemptyset(&empty);
+    (void)sigprocmask(SIG_SETMASK, &empty, NULL);
+    if (null_fd < 0) _exit(126);
     if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
-        if (dup2(data_fd, STDIN_FILENO) < 0) _exit(126);
-    } else if (dup2(data_fd, STDOUT_FILENO) < 0) {
+        if (dup2(data_fd, STDIN_FILENO) < 0 || dup2(null_fd, STDOUT_FILENO) < 0) _exit(126);
+    } else if (dup2(null_fd, STDIN_FILENO) < 0 || dup2(data_fd, STDOUT_FILENO) < 0) {
         _exit(126);
     }
-    (void)close(data_fd);
+    if (dup2(null_fd, STDERR_FILENO) < 0) _exit(126);
+    if (null_fd > STDERR_FILENO) (void)close(null_fd);
+    if (data_fd > STDERR_FILENO) (void)close(data_fd);
     switch (backend) {
     case TEDIT_CLIPBOARD_BACKEND_WAYLAND:
         if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
@@ -150,6 +163,11 @@ static bool tedit_system_clipboard_start(TeditSystemClipboard *clipboard,
     int pipes[2], parent_fd, child_fd, flags;
     pid_t child;
     if (backend == TEDIT_CLIPBOARD_BACKEND_NONE || pipe(pipes) != 0) return false;
+    /* Close-on-exec before fork: no other helper may inherit either end
+     * (dup2() in the child clears the flag on the stdio copy). */
+    if (fcntl(pipes[0], F_SETFD, FD_CLOEXEC) != 0 || fcntl(pipes[1], F_SETFD, FD_CLOEXEC) != 0) {
+        (void)close(pipes[0]); (void)close(pipes[1]); return false;
+    }
     if (kind == TEDIT_CLIPBOARD_JOB_COPY) {
         parent_fd = pipes[1]; child_fd = pipes[0];
     } else {
@@ -166,7 +184,6 @@ static bool tedit_system_clipboard_start(TeditSystemClipboard *clipboard,
     }
     flags = fcntl(parent_fd, F_GETFL, 0);
     if (flags < 0 || fcntl(parent_fd, F_SETFL, flags | O_NONBLOCK) != 0 ||
-        fcntl(parent_fd, F_SETFD, FD_CLOEXEC) != 0 ||
         clock_gettime(CLOCK_MONOTONIC, &clipboard->deadline) != 0) {
         int status;
         (void)close(parent_fd); (void)kill(child, SIGKILL);
@@ -238,6 +255,12 @@ static bool tedit_system_clipboard_reserve(TeditSystemClipboard *clipboard,
 
 static bool tedit_system_clipboard_transfer(TeditSystemClipboard *clipboard,
                                              short revents) {
+    if (clipboard->kind == TEDIT_CLIPBOARD_JOB_COPY && clipboard->fd >= 0 &&
+        (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
+        /* The helper closed its input early: writing now would only raise
+         * SIGPIPE/EPIPE, and the copy is incomplete either way. */
+        return false;
+    }
     if (clipboard->kind == TEDIT_CLIPBOARD_JOB_COPY &&
         (revents & POLLOUT) != 0 && clipboard->fd >= 0) {
         while (clipboard->offset < clipboard->length) {
@@ -280,6 +303,7 @@ TeditClipboardProcessResult tedit_system_clipboard_process(
     int status;
     pid_t result;
     TeditClipboardJobKind completed_kind;
+    bool incomplete;
     if (clipboard == NULL || clipboard->kind == TEDIT_CLIPBOARD_JOB_NONE) {
         return TEDIT_CLIPBOARD_PROCESS_NONE;
     }
@@ -299,10 +323,14 @@ TeditClipboardProcessResult tedit_system_clipboard_process(
             (void)close(clipboard->fd); clipboard->fd = -1;
         }
         completed_kind = clipboard->kind;
+        /* A copy helper that exited before reading everything did not
+         * receive the clipboard contents, whatever its exit status. */
+        incomplete = completed_kind == TEDIT_CLIPBOARD_JOB_COPY &&
+                     clipboard->offset < clipboard->length;
         clipboard->kind = TEDIT_CLIPBOARD_JOB_NONE;
         clipboard->backend = TEDIT_CLIPBOARD_BACKEND_NONE;
         clipboard->offset = 0U;
-        if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        if (incomplete || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
             free(clipboard->data); clipboard->data = NULL;
             clipboard->length = 0U; clipboard->capacity = 0U;
             return TEDIT_CLIPBOARD_PROCESS_FAILED;
