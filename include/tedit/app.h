@@ -95,6 +95,9 @@ typedef struct TeditApp {
     char ports[TEDIT_SERIAL_PORT_CAPACITY][TEDIT_SERIAL_PATH_CAPACITY];
     size_t port_count;
     bool should_quit;
+    /* Set for non-interactive exits (signal, hangup, I/O failure); dirty
+     * editor tabs are then written to recovery files before exit. */
+    const char *exit_reason;
     bool quit_after_dirty;
     bool osc52_enabled;
     bool needs_redraw;

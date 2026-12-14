@@ -6,6 +6,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#ifndef _WIN32
+#include <signal.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -2308,6 +2311,92 @@ static void tedit_app_process_input(TeditApp *app) {
     }
 }
 
+/*
+ * Non-interactive exit (signal, hangup, I/O failure).  The interactive quit
+ * path only finishes once every editor tab is saved or discarded, so any tab
+ * still dirty at shutdown is written to a recovery file.
+ */
+static void tedit_app_request_exit(TeditApp *app, const char *reason) {
+    if (app->exit_reason == NULL) app->exit_reason = reason;
+    app->should_quit = true;
+}
+
+/* ---- Emergency recovery of unsaved editor tabs ------------------------ */
+
+typedef struct TeditAppRecovery {
+    size_t count;
+    bool written[TEDIT_TAB_CAPACITY];
+    char titles[TEDIT_TAB_CAPACITY][TEDIT_TAB_TITLE_CAPACITY];
+    char paths[TEDIT_TAB_CAPACITY][TEDIT_FILE_PATH_CAPACITY];
+    char errors[TEDIT_TAB_CAPACITY][TEDIT_FILE_ERROR_CAPACITY];
+} TeditAppRecovery;
+
+/* Static storage: nothing has to be allocated while the process exits. */
+static TeditAppRecovery tedit_app_recovery_report;
+
+/*
+ * Writes every editor tab that is still dirty at shutdown.  The interactive
+ * quit path only completes after each dirty tab was saved or discarded, so a
+ * dirty tab here means an exit by signal, hangup, or I/O failure.
+ */
+static void tedit_app_write_recovery(TeditApp *app, TeditAppRecovery *report) {
+    size_t index;
+    memset(report, 0, sizeof(*report));
+    for (index = 0U; index < app->tab_count; index++) {
+        TeditTab *tab = &app->tabs[index];
+        size_t slot = report->count;
+        if (tab->kind == TEDIT_TAB_SERIAL || !tedit_document_is_dirty(&tab->editor.document)) continue;
+        (void)snprintf(report->titles[slot], sizeof(report->titles[slot]), "%s", tab->title);
+        report->written[slot] = tedit_file_write_document_recovery(
+            &tab->editor.document, &tab->editor.file, report->paths[slot],
+            report->errors[slot], sizeof(report->errors[slot]));
+        report->count++;
+    }
+}
+
+/* Runs after the terminal is restored so the report is readable. */
+static int tedit_app_report_exit(const TeditAppRecovery *report, const char *reason) {
+    size_t index;
+    if (reason == NULL && report->count == 0U) return 0;
+    if (reason == NULL) reason = "unexpected exit";
+    (void)fprintf(stderr, "tedit: %s.\n", reason);
+    for (index = 0U; index < report->count; index++) {
+        if (report->written[index]) {
+            (void)fprintf(stderr, "tedit: unsaved changes in \"%s\" were written to %s\n",
+                          report->titles[index], report->paths[index]);
+        } else {
+            (void)fprintf(stderr, "tedit: could not write a recovery copy of \"%s\": %s\n",
+                          report->titles[index], report->errors[index]);
+        }
+    }
+    return 1;
+}
+
+/* SIGTSTP: give the terminal back to the shell before stopping. */
+static int tedit_app_suspend(TeditApp *app) {
+#ifndef _WIN32
+    tedit_terminal_restore(&app->terminal);
+    (void)raise(SIGSTOP);
+    return TEDIT_TERMINAL_SIGNAL_RESUMED;
+#else
+    (void)app;
+    return 0;
+#endif
+}
+
+/* SIGCONT: the shell may have changed modes and screens while stopped. */
+static void tedit_app_resume(TeditApp *app) {
+    char error[160];
+    int input_fd = app->terminal.input_fd, output_fd = app->terminal.output_fd;
+    tedit_terminal_restore(&app->terminal);
+    if (!tedit_terminal_start(&app->terminal, input_fd, output_fd, error, sizeof(error))) {
+        tedit_app_request_exit(app, "terminal setup failed after resume");
+        return;
+    }
+    app->renderer.force_full = true;
+    app->needs_redraw = true;
+}
+
 static void tedit_app_redraw(TeditApp *app) {
     TeditTabLabel labels[TEDIT_TAB_CAPACITY];
     TeditTab *tab;
@@ -2344,7 +2433,7 @@ static void tedit_app_redraw(TeditApp *app) {
             tab->ui.cursor_style);
     }
     if (tedit_renderer_present(&app->renderer, app->terminal.output_fd)) app->needs_redraw = false;
-    else app->should_quit = true;
+    else tedit_app_request_exit(app, "terminal output failed");
 }
 
 static void tedit_app_process_serial_event(TeditApp *app, size_t tab_index, short revents) {
@@ -2592,15 +2681,29 @@ static int tedit_app_run_allocated(TeditApp *app_state,
             }
         }
         tedit_app_redraw(&app); result = poll(fds, count, TEDIT_POLL_TIMEOUT_MS);
-        if (result < 0 && errno != EINTR) { tedit_ui_set_status(&tedit_app_active_tab(&app)->ui, "poll failed; exiting."); app.should_quit = true; }
+        if (result < 0 && errno != EINTR) tedit_app_request_exit(&app, "poll failed");
         signals = tedit_terminal_take_signals();
-        if ((signals & 2) != 0) app.should_quit = true;
-        if ((signals & 1) != 0 && tedit_terminal_refresh_size(&app.terminal) &&
+        if ((signals & TEDIT_TERMINAL_SIGNAL_TERMINATE) != 0) {
+            tedit_app_request_exit(&app, "terminated by signal");
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_SUSPEND) != 0 && !app.should_quit) {
+            signals |= tedit_app_suspend(&app);
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_RESUMED) != 0 && !app.should_quit) {
+            tedit_app_resume(&app);
+            signals |= TEDIT_TERMINAL_SIGNAL_RESIZE;
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_QUIT_REQUEST) != 0 && !app.should_quit) {
+            tedit_app_action(&app, ACTION_QUIT);
+        }
+        if ((signals & TEDIT_TERMINAL_SIGNAL_RESIZE) != 0 && tedit_terminal_refresh_size(&app.terminal) &&
             tedit_renderer_resize(&app.renderer, app.terminal.columns, app.terminal.rows)) {
             if (tedit_app_resize_emulators(&app)) app.needs_redraw = true;
             else tedit_ui_set_status(&tedit_app_active_tab(&app)->ui, "Terminal screen resize failed.");
         }
-        if (result > 0 && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) app.should_quit = true;
+        if (result > 0 && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) {
+            tedit_app_request_exit(&app, "terminal hung up");
+        }
         if (result > 0 && (fds[0].revents & POLLIN) != 0) {
             ssize_t read_count = tedit_terminal_read_input(&app.terminal, input, sizeof(input));
             if (read_count > 0) tedit_input_feed(&app.input, input, (size_t)read_count);
@@ -2645,14 +2748,22 @@ static int tedit_app_run_allocated(TeditApp *app_state,
         if (result == 0) tedit_input_timeout(&app.input);
         tedit_app_process_input(&app);
     }
+    /*
+     * Recovery copies come first: on Windows, restoring the console releases
+     * a pending close/logoff event and the process may end right afterwards.
+     * The terminal is then restored before serial ports are closed, because
+     * close() can wait for a transmit queue stalled by flow control.
+     */
+    tedit_app_write_recovery(&app, &tedit_app_recovery_report);
+    tedit_terminal_restore(&app.terminal);
     for (size_t index = 0U; index < app.tab_count; index++) tedit_app_tab_destroy(&app.tabs[index]);
     free(app.clipboard.data);
     tedit_system_clipboard_destroy(&app.system_clipboard);
     tedit_file_browser_destroy(&app.file_browser);
-    tedit_renderer_destroy(&app.renderer); tedit_terminal_restore(&app.terminal);
+    tedit_renderer_destroy(&app.renderer);
     tedit_app_unload_plugins(&app);
+    return tedit_app_report_exit(&tedit_app_recovery_report, app.exit_reason);
 #undef app
-    return 0;
 }
 
 int tedit_app_run(const TeditAppOptions *options) {
