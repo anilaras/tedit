@@ -7,7 +7,8 @@
 
 enum {
     TEDIT_DOCUMENT_DEFAULT_MAX_BYTES = 512U * 1024U * 1024U,
-    TEDIT_DOCUMENT_DEFAULT_UNDO_BYTES = 64U * 1024U * 1024U
+    TEDIT_DOCUMENT_DEFAULT_UNDO_BYTES = 64U * 1024U * 1024U,
+    TEDIT_DOCUMENT_PIECE_BYTES = 16U * 1024U
 };
 
 typedef enum TeditDocumentSource {
@@ -20,6 +21,12 @@ typedef struct TeditDocumentPiece {
     size_t offset;
     size_t length;
     size_t newline_count;
+    /* Index maintained by every edit: where the piece starts in the document
+     * and how many line breaks end before it.  Pieces are at most
+     * TEDIT_DOCUMENT_PIECE_BYTES long, so a lookup is a binary search plus a
+     * bounded scan. */
+    size_t logical_offset;
+    size_t lines_before;
 } TeditDocumentPiece;
 
 typedef struct TeditDocumentEdit {
@@ -54,6 +61,9 @@ typedef struct TeditDocument {
     uint64_t clean_state;
     uint64_t next_state;
     bool undo_truncated;
+    /* Lowest offset changed since a consumer last reset it to SIZE_MAX.  The
+     * syntax cache uses it to keep the lexer state of unchanged lines. */
+    size_t edit_low;
 } TeditDocument;
 
 void tedit_document_init(TeditDocument *document, size_t max_bytes, size_t undo_limit);
