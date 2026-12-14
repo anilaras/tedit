@@ -1,4 +1,5 @@
 #include "tedit/app.h"
+#include "tedit/file.h"
 #include "tedit/serial.h"
 
 #include <dirent.h>
@@ -303,6 +304,11 @@ bool test_serial_pty(void) {
         !tedit_serial_open(&first, first_path, &first_config, NULL, 0U) || first.rx.length != 0U ||
         first.tx.length != 0U || first.rx_total != 0U || first.tx_total != 0U) goto cleanup;
     if (second.config.baud_rate != 9600U || second.config.parity != TEDIT_PARITY_EVEN) goto cleanup;
+    /* Modem lines are applied on every reconfigure; a pty has none to deassert. */
+    if (!tedit_serial_reconfigure(&first, &first_config, NULL, 0U)) goto cleanup;
+    /* CLI classification uses metadata only (no open, so no DTR pulse). */
+    if (!tedit_file_is_tty_device(first_path) || tedit_file_is_tty_device("/dev/null") ||
+        tedit_file_is_tty_device("/") || tedit_file_is_tty_device("/nonexistent/ttyUSB0")) goto cleanup;
     if (write(first_master, first_bytes, sizeof(first_bytes)) != (ssize_t)sizeof(first_bytes) || write(second_master, second_bytes, sizeof(second_bytes)) != (ssize_t)sizeof(second_bytes)) goto cleanup;
     serial_fds[0] = (struct pollfd){ .fd = first.fd, .events = POLLIN, .revents = 0 };
     serial_fds[1] = (struct pollfd){ .fd = second.fd, .events = POLLIN, .revents = 0 };

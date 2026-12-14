@@ -60,6 +60,8 @@ TeditFileResult tedit_file_prepare_save_as(const char *path, TeditFileInfo *info
 TeditFileResult tedit_file_save(TeditDocument *document, TeditFileInfo *info,
                                   bool overwrite_conflict, char *error, size_t error_capacity);
 bool tedit_file_is_path_like(const char *text);
+/* Classifies by metadata only: the device is never opened (opening a serial
+ * port can toggle DTR/RTS). */
 bool tedit_file_is_tty_device(const char *path);
 
 /*

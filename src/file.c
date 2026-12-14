@@ -752,15 +752,22 @@ bool tedit_file_is_tty_device(const char *path) {
 #ifdef _WIN32
     return tedit_win_com_name(path, NULL);
 #else
+    /*
+     * Never open() the candidate: opening a serial port asserts DTR/RTS on
+     * many drivers (resetting attached boards) and opening other character
+     * devices can have side effects of its own.  Serial and terminal device
+     * nodes are recognised by type and by their resolved name instead.
+     */
+    char resolved[TEDIT_FILE_PATH_CAPACITY];
     struct stat status;
-    int fd;
-    bool tty;
-    if (path == NULL || stat(path, &status) != 0 || !S_ISCHR(status.st_mode)) return false;
-    fd = open(path, O_RDONLY | O_NONBLOCK | O_NOCTTY | O_CLOEXEC);
-    if (fd < 0) return false;
-    tty = isatty(fd) != 0;
-    (void)close(fd);
-    return tty;
+    const char *name;
+    if (path == NULL || stat(path, &status) != 0 || !S_ISCHR(status.st_mode) ||
+        realpath(path, resolved) == NULL) return false;
+    if (strncmp(resolved, "/dev/pts/", 9U) == 0) return true;
+    name = strrchr(resolved, '/');
+    name = name != NULL ? name + 1 : resolved;
+    return strncmp(name, "tty", 3U) == 0 || strncmp(name, "cu.", 3U) == 0 ||
+           strncmp(name, "rfcomm", 6U) == 0;
 #endif
 }
 

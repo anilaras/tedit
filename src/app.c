@@ -2439,15 +2439,19 @@ static void tedit_app_redraw(TeditApp *app) {
 static void tedit_app_process_serial_event(TeditApp *app, size_t tab_index, short revents) {
     TeditTab *tab = &app->tabs[tab_index];
     char error[160];
+    bool hangup = (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
     if (tab->kind != TEDIT_TAB_SERIAL) return;
-    if ((revents & (POLLERR | POLLHUP | POLLNVAL)) != 0) {
-        tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, "Serial device disconnected."); app->needs_redraw = true; return;
-    }
-    if ((revents & POLLIN) != 0) {
-        if (!tedit_serial_read_available(&tab->serial, tedit_app_receive_serial, tab, error, sizeof(error))) {
-            tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error);
-        }
+    /* Drain bytes received before an unplug/hangup before closing the port. */
+    if ((revents & POLLNVAL) == 0 && (revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+        bool read_ok = tedit_serial_read_available(&tab->serial, tedit_app_receive_serial, tab,
+                                                    error, sizeof(error));
         app->needs_redraw = true;
+        if (!read_ok && !hangup) {
+            tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error); return;
+        }
+    }
+    if (hangup) {
+        tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, "Serial device disconnected."); app->needs_redraw = true; return;
     }
     if ((revents & POLLOUT) != 0 && !tedit_serial_flush(&tab->serial, error, sizeof(error))) {
         tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error); app->needs_redraw = true;
