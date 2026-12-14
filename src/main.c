@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #ifdef _WIN32
 #include "windows_internal.h"
+#include <errno.h>
+#include <stdio.h>
 #endif
 
 static int tedit_main(int argc, const char *const argv[]) {
@@ -23,10 +25,18 @@ int wmain(int argc, wchar_t *argv[]);
 int wmain(int argc, wchar_t *argv[]) {
     char **utf8 = calloc((size_t)argc + 1U, sizeof(*utf8));
     int index, result = 1;
-    if (utf8 == NULL) return 1;
+    if (utf8 == NULL) { (void)fputs("tedit: cannot allocate argument list\n", stderr); return 1; }
     for (index = 0; index < argc; index++) {
         utf8[index] = tedit_windows_utf8(argv[index]);
-        if (utf8[index] == NULL) goto cleanup;
+        if (utf8[index] == NULL) {
+            if (errno == EILSEQ) {
+                (void)fprintf(stderr, "tedit: argument %d is not valid Unicode text and cannot be used\n", index);
+                result = 2;
+            } else {
+                (void)fputs("tedit: cannot allocate argument list\n", stderr);
+            }
+            goto cleanup;
+        }
     }
     result = tedit_main(argc, (const char *const *)utf8);
 cleanup:

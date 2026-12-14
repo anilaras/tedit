@@ -7,10 +7,13 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Bits returned by tedit_terminal_take_signals(); literal values of TEDIT_TERMINAL_SIGNAL_RESIZE (1),
- * TEDIT_TERMINAL_SIGNAL_TERMINATE (2: write recovery copies, then exit) and
- * TEDIT_TERMINAL_SIGNAL_QUIT_REQUEST (4: same path as Ctrl+Q) from tedit/terminal.h. */
-enum { TEDIT_WINDOWS_RESIZE = 1, TEDIT_WINDOWS_TERMINATE = 2, TEDIT_WINDOWS_QUIT = 4 };
+/* Bits returned by tedit_terminal_take_signals(): TERMINATE writes recovery copies and exits,
+ * QUIT_REQUEST runs the same path as Ctrl+Q. */
+enum {
+    TEDIT_WINDOWS_RESIZE = TEDIT_TERMINAL_SIGNAL_RESIZE,
+    TEDIT_WINDOWS_TERMINATE = TEDIT_TERMINAL_SIGNAL_TERMINATE,
+    TEDIT_WINDOWS_QUIT = TEDIT_TERMINAL_SIGNAL_QUIT_REQUEST
+};
 enum { TEDIT_WINDOWS_RECORD_BATCH = 256, TEDIT_WINDOWS_RECORD_BYTES = 64 };
 
 static volatile LONG signal_flags;
