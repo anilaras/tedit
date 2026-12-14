@@ -124,6 +124,37 @@ static bool test_document_limits(void) {
     return ok;
 }
 
+/*
+ * Repeated undo/redo appends to the added buffer until the piece table is
+ * compacted.  Compaction used to free the history entry that undo/redo was
+ * still reading; it must keep both the history and its index intact.
+ */
+static bool test_document_undo_rebase(void) {
+    TeditDocument document;
+    static const uint8_t initial[] = "0123456789012345678901234567890123456789";
+    size_t round;
+    bool ok = true;
+    tedit_document_init(&document, 64U, 64U);
+    if (!tedit_document_set(&document, initial, sizeof(initial) - 1U) ||
+        !tedit_document_delete(&document, 0U, sizeof(initial) - 1U)) {
+        tedit_document_destroy(&document); return false;
+    }
+    for (round = 0U; round < 10U && ok; round++) {
+        ok = tedit_document_undo(&document) &&
+             document_equals(&document, initial, sizeof(initial) - 1U) &&
+             document.history_index == 0U && document.history_count == 1U &&
+             !tedit_document_is_dirty(&document) &&
+             tedit_document_line_count(&document) == 1U &&
+             tedit_document_redo(&document) &&
+             document.length == 0U && document.history_index == 1U &&
+             tedit_document_is_dirty(&document);
+    }
+    ok = ok && document.added_length <= document.max_bytes + document.undo_limit &&
+         tedit_document_can_undo(&document) && !tedit_document_can_redo(&document);
+    tedit_document_destroy(&document);
+    return ok;
+}
+
 static bool test_unicode(void) {
     static const uint8_t text[] = {
         'A', 0x65U, 0xccU, 0x81U, 0xf0U, 0x9fU, 0x91U, 0xa9U,
@@ -197,5 +228,6 @@ static bool test_unicode(void) {
 
 bool test_document(void) {
     return test_document_edits() && test_document_random() &&
-           test_document_limits() && test_unicode();
+           test_document_limits() && test_document_undo_rebase() &&
+           test_unicode();
 }

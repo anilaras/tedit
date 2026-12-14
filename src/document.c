@@ -168,25 +168,30 @@ static bool tedit_document_flatten(const TeditDocument *document, uint8_t **data
     return true;
 }
 
+/*
+ * Compacts the piece table into one original buffer so the append-only added
+ * buffer stays bounded.  Undo history stores its own copies of the changed
+ * bytes at logical offsets, so it stays valid and is kept: undo and redo run
+ * this while they still reference a history entry.  Everything is allocated
+ * before the old state is released, so a failure leaves the document intact.
+ */
 static bool tedit_document_rebase(TeditDocument *document) {
     uint8_t *data;
-    uint64_t state = document->current_state;
+    TeditDocumentPiece *pieces = NULL;
     if (!tedit_document_flatten(document, &data)) return false;
-    free(document->original); free(document->added); free(document->pieces);
-    tedit_document_clear_history(document);
-    document->original = data; document->original_length = document->length;
-    document->added = NULL; document->added_length = 0U; document->added_capacity = 0U;
-    document->pieces = NULL; document->piece_count = 0U; document->piece_capacity = 0U;
     if (document->length > 0U) {
-        if (!tedit_document_reserve_pieces(document, 1U)) return false;
-        document->pieces[0] = (TeditDocumentPiece){
+        pieces = malloc(sizeof(*pieces));
+        if (pieces == NULL) { free(data); return false; }
+        pieces[0] = (TeditDocumentPiece){
             .source = TEDIT_DOCUMENT_ORIGINAL, .offset = 0U, .length = document->length,
             .newline_count = document->newline_count
         };
-        document->piece_count = 1U;
     }
-    document->current_state = state;
-    document->undo_truncated = true;
+    free(document->original); free(document->added); free(document->pieces);
+    document->original = data; document->original_length = document->length;
+    document->added = NULL; document->added_length = 0U; document->added_capacity = 0U;
+    document->pieces = pieces; document->piece_count = pieces != NULL ? 1U : 0U;
+    document->piece_capacity = document->piece_count;
     return true;
 }
 
@@ -361,24 +366,28 @@ bool tedit_document_delete(TeditDocument *document, size_t offset, size_t length
 }
 
 bool tedit_document_undo(TeditDocument *document) {
-    TeditDocumentEdit *edit;
+    const TeditDocumentEdit *edit;
+    size_t index;
     if (document == NULL || document->history_index == 0U) return false;
-    edit = &document->history[document->history_index - 1U];
+    index = document->history_index - 1U;
+    edit = &document->history[index];
     if (!tedit_document_replace_raw(document, edit->offset, edit->after_length,
                                      edit->before, edit->before_length)) return false;
-    document->history_index--;
-    document->current_state = edit->state_before;
+    document->history_index = index;
+    document->current_state = document->history[index].state_before;
     return true;
 }
 
 bool tedit_document_redo(TeditDocument *document) {
-    TeditDocumentEdit *edit;
+    const TeditDocumentEdit *edit;
+    size_t index;
     if (document == NULL || document->history_index >= document->history_count) return false;
-    edit = &document->history[document->history_index];
+    index = document->history_index;
+    edit = &document->history[index];
     if (!tedit_document_replace_raw(document, edit->offset, edit->before_length,
                                      edit->after, edit->after_length)) return false;
-    document->history_index++;
-    document->current_state = edit->state_after;
+    document->history_index = index + 1U;
+    document->current_state = document->history[index].state_after;
     return true;
 }
 
