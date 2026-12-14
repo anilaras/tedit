@@ -98,9 +98,12 @@ example `hex: DE AD BE EF`.
 ## Modals and mouse
 
 `Esc` cancels a modal, and every modal also has a clickable `Cancel` button.
-Dirty-close uses Save/Discard/Cancel. File conflicts use
-Overwrite/Reload/Save As/Cancel. Encoding failures use Convert to UTF-8/Save
-As/Cancel.
+Dirty-close uses Save/Discard/Cancel (`S`/`Enter`, `D`, `Esc`). File conflicts use
+Overwrite/Reload/Save As/Cancel (`O`, `R`, `A`, `Esc`); `Enter` chooses Save As,
+which keeps both the edits and the file on disk. Encoding failures use Convert
+to UTF-8/Save As/Cancel. Cancelling any of these dialogs, or the file browser
+they open, also cancels the tab close or quit that started them. The tab bar
+wheel does not switch tabs while a dialog is open.
 
 The Open/Save As/Load browser supports arrows, Home/End, PageUp/PageDown,
 wheel, click selection, and type-to-select by filename prefix. Enter or Right

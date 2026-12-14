@@ -1067,7 +1067,7 @@ static void tedit_editor_ui_render_modal(TeditEditor *editor, TeditRenderer *ren
         break;
     case TEDIT_EDITOR_MODAL_FILE_CONFLICT:
         description = "The file changed outside TEDIT. Choose how to resolve the conflict.";
-        footer = "O: overwrite  R: reload";
+        footer = "Enter/A: save as  O: overwrite  R: reload";
         break;
     case TEDIT_EDITOR_MODAL_ENCODING_SAVE_ERROR:
         description = "New characters cannot be represented in the original encoding.";
@@ -1564,9 +1564,14 @@ static TeditAction tedit_editor_ui_cancel_modal(TeditEditor *editor) {
     if (editor->modal == TEDIT_EDITOR_MODAL_CLOSE_DIRTY) {
         return ACTION_CLOSE_TAB_CANCEL;
     }
-    if (editor->modal == TEDIT_EDITOR_MODAL_FILE_CONFLICT) {
+    if (editor->modal == TEDIT_EDITOR_MODAL_FILE_CONFLICT ||
+        editor->modal == TEDIT_EDITOR_MODAL_ENCODING_SAVE_ERROR) {
+        /* These dialogs belong to a save that may be part of closing a tab or
+         * quitting; cancelling them must abandon that pending close too. */
         editor->has_pending_file = false;
         editor->pending_encoding[0] = '\0';
+        editor->modal = TEDIT_EDITOR_MODAL_NONE;
+        return ACTION_CLOSE_TAB_CANCEL;
     }
     editor->modal = TEDIT_EDITOR_MODAL_NONE;
     return ACTION_NONE;
@@ -1658,16 +1663,19 @@ static TeditAction tedit_editor_ui_modal_action(TeditUi *ui, TeditEditor *editor
         return ACTION_NONE;
     }
     if (editor->modal == TEDIT_EDITOR_MODAL_FILE_CONFLICT) {
-        if (event->key == TEDIT_KEY_ENTER ||
-            (event->key == TEDIT_KEY_PRINTABLE && (event->byte == 'o' || event->byte == 'O'))) {
+        /* Overwrite discards the disk version and Reload discards the edits,
+         * so only an explicit key chooses them; Enter picks Save As, which
+         * keeps both. */
+        if (event->key == TEDIT_KEY_PRINTABLE && (event->byte == 'o' || event->byte == 'O')) {
             return ACTION_EDITOR_OVERWRITE;
         }
         if (event->key == TEDIT_KEY_PRINTABLE &&
             (event->byte == 'r' || event->byte == 'R')) {
             return ACTION_EDITOR_RELOAD;
         }
-        if (event->key == TEDIT_KEY_PRINTABLE &&
-            (event->byte == 'a' || event->byte == 'A')) {
+        if (event->key == TEDIT_KEY_ENTER ||
+            (event->key == TEDIT_KEY_PRINTABLE &&
+             (event->byte == 'a' || event->byte == 'A'))) {
             return ACTION_EDITOR_SAVE_AS;
         }
         return ACTION_NONE;
@@ -1907,7 +1915,9 @@ TeditAction tedit_editor_ui_input_action(TeditUi *ui, TeditEditor *editor,
             editor, ui->layout.terminal);
         int panel_y = ui->layout.terminal.y + ui->layout.terminal.height -
                       panel_height;
-        if (event->mouse_wheel &&
+        /* Switching tabs under an open dialog would leave its pending
+         * close/quit attached to whichever tab is shown next. */
+        if (event->mouse_wheel && editor->modal == TEDIT_EDITOR_MODAL_NONE &&
             tedit_ui_hit(&ui->layout.tab_bar,
                           event->mouse_x, event->mouse_y)) {
             return event->mouse_button == 0 ?

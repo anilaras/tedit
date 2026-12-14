@@ -272,7 +272,8 @@ directories from exhausting memory.
 Text files preserve their original BOM, encoding, and line endings. If a new
 character cannot be represented in the original legacy encoding, saving stops
 and offers UTF-8 conversion, Save As, or Cancel. If the file changed outside
-TEDIT, saving offers Overwrite, Reload, Save As, or Cancel. Opening the same
+TEDIT, saving offers Overwrite, Reload, Save As (the `Enter` default), or
+Cancel. Opening the same
 canonical file twice selects its existing tab.
 
 Copy/paste always works through TEDIT's internal clipboard. When installed,

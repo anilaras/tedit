@@ -95,5 +95,8 @@ overwritten.
 
 Closing a dirty tab or quitting offers Save, Discard, and Cancel. A failed save
 never closes the tab. If device, inode, size, or mtime changed since load/save,
-TEDIT offers Overwrite, Reload, Save As, or Cancel. The same canonical file
-cannot be opened in two editor tabs.
+TEDIT offers Overwrite, Reload, Save As, or Cancel. `Enter` chooses Save As, the
+only choice that discards neither the edits nor the disk version. Cancelling
+any of these dialogs, or the Save As browser opened from them, cancels the
+pending tab close or quit; a later save or discard does not resume it. The
+same canonical file cannot be opened in two editor tabs.

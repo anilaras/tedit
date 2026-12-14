@@ -1522,7 +1522,10 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
     case ACTION_CLOSE_TAB_CONFIRM: tedit_app_close_tab(app, app->active_tab); break;
     case ACTION_CLOSE_TAB_CANCEL:
         tab->ui.close_confirm_open = false; tab->ui.rename_open = false;
-        if (tab->kind != TEDIT_TAB_SERIAL) tab->editor.modal = TEDIT_EDITOR_MODAL_NONE;
+        if (tab->kind != TEDIT_TAB_SERIAL) {
+            tab->editor.modal = TEDIT_EDITOR_MODAL_NONE;
+            tab->editor.close_after_save = false;
+        }
         app->quit_after_dirty = false;
         break;
     case ACTION_RENAME_TAB:
@@ -2118,8 +2121,12 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
             TeditTab *owner = tedit_app_find_tab_id(
                 app, app->file_browser.owner_tab_id);
             tedit_file_browser_close(&app->file_browser);
+            /* Cancelling a save that was part of closing a tab or quitting
+             * abandons that close; a later save must not complete it. */
+            app->quit_after_dirty = false;
             if (owner != NULL && owner->kind != TEDIT_TAB_SERIAL) {
                 owner->editor.modal = TEDIT_EDITOR_MODAL_NONE;
+                owner->editor.close_after_save = false;
                 owner->editor.pending_encoding[0] = '\0';
                 owner->editor.has_pending_file = false;
                 tedit_editor_set_status(&owner->editor,

@@ -60,7 +60,72 @@ static bool test_editor_ui_text_at(const TeditRenderer *renderer,
     return true;
 }
 
-bool test_editor_ui(void) {
+static TeditAction test_editor_ui_key(TeditUi *ui, TeditEditor *editor,
+                                      TeditKey key, uint8_t byte) {
+    TeditInputEvent event = {
+        .type = TEDIT_INPUT_KEY, .key = key, .byte = byte
+    };
+    return tedit_editor_ui_input_action(ui, editor, &event);
+}
+
+/*
+ * Dialogs that belong to a save started by closing a tab or quitting must
+ * cancel that close when dismissed, and the tab bar must not switch tabs
+ * underneath them.  The conflict dialog's Enter must not destroy data.
+ */
+static bool test_editor_ui_dialogs(void) {
+    TeditRenderer renderer = { 0 };
+    TeditEditor editor;
+    TeditUi ui;
+    TeditTabLabel tab = { .title = "a.txt", .kind_marker = 'T' };
+    TeditInputEvent wheel;
+    bool ok = false;
+    tedit_ui_init(&ui);
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    TEDIT_TEST_EDITOR_UI_CHECK(tedit_renderer_resize(&renderer, 120, 40));
+    tedit_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    wheel = (TeditInputEvent){
+        .type = TEDIT_INPUT_MOUSE, .mouse_wheel = true, .mouse_button = 1,
+        .mouse_x = ui.layout.tab_bar.x, .mouse_y = ui.layout.tab_bar.y
+    };
+    editor.modal = TEDIT_EDITOR_MODAL_CLOSE_DIRTY;
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_editor_ui_input_action(&ui, &editor, &wheel) == ACTION_NONE &&
+        editor.modal == TEDIT_EDITOR_MODAL_CLOSE_DIRTY);
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_key(&ui, &editor, TEDIT_KEY_ESCAPE, 0U) ==
+        ACTION_CLOSE_TAB_CANCEL);
+
+    editor.modal = TEDIT_EDITOR_MODAL_FILE_CONFLICT;
+    editor.has_pending_file = true;
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_key(&ui, &editor, TEDIT_KEY_ENTER, 0U) ==
+        ACTION_EDITOR_SAVE_AS &&
+        test_editor_ui_key(&ui, &editor, TEDIT_KEY_PRINTABLE, 'o') ==
+        ACTION_EDITOR_OVERWRITE &&
+        test_editor_ui_key(&ui, &editor, TEDIT_KEY_PRINTABLE, 'r') ==
+        ACTION_EDITOR_RELOAD);
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_key(&ui, &editor, TEDIT_KEY_ESCAPE, 0U) ==
+        ACTION_CLOSE_TAB_CANCEL &&
+        editor.modal == TEDIT_EDITOR_MODAL_NONE && !editor.has_pending_file);
+
+    editor.modal = TEDIT_EDITOR_MODAL_ENCODING_SAVE_ERROR;
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_key(&ui, &editor, TEDIT_KEY_ESCAPE, 0U) ==
+        ACTION_CLOSE_TAB_CANCEL && editor.modal == TEDIT_EDITOR_MODAL_NONE);
+
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_editor_ui_input_action(&ui, &editor, &wheel) ==
+        ACTION_SWITCH_TAB_NEXT);
+    ok = true;
+done:
+    tedit_renderer_destroy(&renderer);
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
+static bool test_editor_ui_main(void) {
     static const uint8_t source[] =
         "int value = 1;\n"
         "wide: \xe4\xbd\xa0 e\xcc\x81\n";
@@ -486,4 +551,8 @@ done:
     tedit_renderer_destroy(&renderer);
     tedit_editor_destroy(&editor);
     return ok;
+}
+
+bool test_editor_ui(void) {
+    return test_editor_ui_main() && test_editor_ui_dialogs();
 }
