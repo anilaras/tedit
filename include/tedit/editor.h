@@ -16,7 +16,8 @@ enum {
     TEDIT_EDITOR_STATUS_CAPACITY = 256,
     TEDIT_EDITOR_SEARCH_CAPACITY = 256,
     TEDIT_EDITOR_INPUT_CAPACITY = 4096,
-    TEDIT_EDITOR_GRAPHEME_CAPACITY = 64
+    TEDIT_EDITOR_GRAPHEME_CAPACITY = 64,
+    TEDIT_EDITOR_PLACEHOLDER_CAPACITY = 8
 };
 
 typedef enum TeditEditorKind {
@@ -183,6 +184,28 @@ size_t tedit_editor_replace_all(TeditEditor *editor);
 bool tedit_editor_goto_line(TeditEditor *editor, size_t one_based_line);
 size_t tedit_editor_line_visual_column(const TeditEditor *editor, size_t line, size_t offset);
 size_t tedit_editor_offset_for_column(const TeditEditor *editor, size_t line, size_t wanted);
+
+/*
+ * File text never reaches the terminal raw.  C0 controls and DEL are shown in
+ * caret notation (^[ for ESC, ^? for DEL); C1 controls (U+0080-U+009F) and
+ * invalid bytes as <9b>-style hex.  Returns the placeholder width, or 0 when
+ * the grapheme is displayable text.  Tab is handled separately.
+ */
+size_t tedit_editor_control_placeholder(const uint8_t *grapheme, size_t length,
+                                         char placeholder[TEDIT_EDITOR_PLACEHOLDER_CAPACITY]);
+/* Display columns of one grapheme that starts at display column visual. */
+size_t tedit_editor_grapheme_columns(const TeditEditor *editor, const uint8_t *grapheme,
+                                      size_t length, size_t visual);
+/* Reads the grapheme at position (not past end) and its display columns. */
+bool tedit_editor_grapheme_at(const TeditEditor *editor, size_t position, size_t end,
+                               size_t visual, uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY],
+                               size_t *length, size_t *columns);
+/* Wrapped layout of one logical line on rows that are columns wide. */
+size_t tedit_editor_wrap_rows(const TeditEditor *editor, size_t line, size_t columns);
+void tedit_editor_wrap_row_start(const TeditEditor *editor, size_t line, size_t columns,
+                                  size_t row, size_t *position, size_t *visual);
+size_t tedit_editor_wrap_row_of(const TeditEditor *editor, size_t line, size_t offset,
+                                 size_t columns);
 void tedit_editor_select_word_at(TeditEditor *editor, size_t offset);
 void tedit_editor_select_line_at(TeditEditor *editor, size_t line);
 bool tedit_editor_matching_bracket(TeditEditor *editor, size_t *at,

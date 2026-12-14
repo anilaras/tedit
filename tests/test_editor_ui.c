@@ -125,6 +125,110 @@ done:
     return ok;
 }
 
+/* Like test_editor_ui_text_at, but also accepts text stored as UTF-8. */
+static bool test_editor_ui_chars_at(const TeditRenderer *renderer,
+                                    int x, int y, const char *text) {
+    size_t index, length = strlen(text);
+    for (index = 0U; index < length; index++) {
+        const TeditCell *cell = test_editor_ui_cell(renderer, x + (int)index, y);
+        uint8_t wanted = (uint8_t)text[index];
+        if (cell == NULL ||
+            (cell->utf8_length == 0U ? cell->glyph != (uint32_t)wanted :
+             cell->utf8_length != 1U || cell->utf8[0] != wanted)) return false;
+    }
+    return true;
+}
+
+static bool test_editor_ui_cell_is_safe(const TeditCell *cell) {
+    size_t index;
+    if (cell->utf8_length == 0U) {
+        return cell->glyph == 0U ||
+               (cell->glyph >= 0x20U && cell->glyph != 0x7fU &&
+                (cell->glyph < 0x80U || cell->glyph > 0x9fU));
+    }
+    for (index = 0U; index < cell->utf8_length; index++) {
+        uint8_t byte = cell->utf8[index];
+        if (byte < 0x20U || byte == 0x7fU) return false;
+        if (byte == 0xc2U && index + 1U < cell->utf8_length &&
+            cell->utf8[index + 1U] >= 0x80U && cell->utf8[index + 1U] <= 0x9fU) return false;
+    }
+    return true;
+}
+
+/*
+ * Control characters from file text are drawn as visible placeholders with
+ * their real width, and a horizontally scrolled line draws only the visible
+ * part of a tab or wide character at the left edge.
+ */
+static bool test_editor_ui_controls_and_scroll(void) {
+    static const uint8_t hostile[] = "a\x1b]0;X\x07" "b\xc2\x9b" "c\x7f";
+    static const uint8_t scrolled[] = "\tX\n\xe4\xbd\xa0Y";
+    TeditRenderer renderer = { 0 };
+    TeditEditor editor;
+    TeditUi ui;
+    TeditTabLabel tab = { .title = "a.txt", .kind_marker = 'T' };
+    TeditInputEvent click;
+    const TeditCell *cell;
+    size_t index;
+    int left, top;
+    bool ok = false;
+    tedit_ui_init(&ui);
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_renderer_resize(&renderer, 80, 24) &&
+        tedit_editor_new_text(&editor, hostile, sizeof(hostile) - 1U, false));
+    editor.line_numbers = false;
+    editor.cursor = editor.anchor = 7U;
+    tedit_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    left = ui.layout.terminal.x + 2;
+    top = ui.layout.terminal.y + 2;
+    for (index = 0U; index < renderer.cell_count; index++) {
+        TEDIT_TEST_EDITOR_UI_CHECK(test_editor_ui_cell_is_safe(&renderer.current[index]));
+    }
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_chars_at(&renderer, left, top, "a^[]0;X^Gb<9b>c^?") &&
+        renderer.cursor_x == left + 9 && renderer.cursor_y == top &&
+        tedit_editor_line_visual_column(&editor, 0U, 7U) == 9U &&
+        tedit_editor_offset_for_column(&editor, 0U, 2U) == 1U &&
+        tedit_editor_offset_for_column(&editor, 0U, 11U) == 8U);
+
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_editor_new_text(&editor, scrolled, sizeof(scrolled) - 1U, false));
+    editor.wrap_text = false;
+    editor.line_numbers = false;
+    editor.cursor = editor.anchor = 1U;
+    editor.scroll_column = 2U;
+    tedit_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    cell = test_editor_ui_cell(&renderer, left, top + 1);
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        editor.scroll_column == 2U &&
+        test_editor_ui_chars_at(&renderer, left, top, "  X") &&
+        renderer.cursor_x == left + 2 && cell != NULL &&
+        test_editor_ui_chars_at(&renderer, left, top + 1, "Y"));
+    editor.scroll_column = 1U;
+    tedit_editor_ui_render(&ui, &editor, &renderer, &tab, 1U, 0U);
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        test_editor_ui_chars_at(&renderer, left, top, "   X") &&
+        test_editor_ui_chars_at(&renderer, left, top + 1, "<Y"));
+    click = (TeditInputEvent){
+        .type = TEDIT_INPUT_MOUSE, .mouse_pressed = true,
+        .mouse_x = left + 1, .mouse_y = top + 1
+    };
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_editor_ui_input_action(&ui, &editor, &click) == ACTION_EDITOR_SET_CURSOR &&
+        editor.pending_target == 6U);
+    click.mouse_x = left;
+    editor.click_count = 0U; editor.last_click_x = -1;
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_editor_ui_input_action(&ui, &editor, &click) == ACTION_EDITOR_SET_CURSOR &&
+        editor.pending_target == 3U);
+    ok = true;
+done:
+    tedit_renderer_destroy(&renderer);
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
 static bool test_editor_ui_main(void) {
     static const uint8_t source[] =
         "int value = 1;\n"
@@ -554,5 +658,6 @@ done:
 }
 
 bool test_editor_ui(void) {
-    return test_editor_ui_main() && test_editor_ui_dialogs();
+    return test_editor_ui_main() && test_editor_ui_dialogs() &&
+           test_editor_ui_controls_and_scroll();
 }

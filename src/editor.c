@@ -399,22 +399,71 @@ static size_t tedit_editor_current_line(const TeditEditor *editor) {
     return line;
 }
 
+size_t tedit_editor_control_placeholder(const uint8_t *grapheme, size_t length,
+                                         char placeholder[TEDIT_EDITOR_PLACEHOLDER_CAPACITY]) {
+    static const char digits[] = "0123456789abcdef";
+    unsigned value;
+    if (grapheme == NULL || length == 0U) return 0U;
+    if (grapheme[0] < 0x20U || grapheme[0] == 0x7fU) {
+        placeholder[0] = '^';
+        placeholder[1] = (char)(grapheme[0] ^ 0x40U);
+        placeholder[2] = '\0';
+        return 2U;
+    }
+    if (grapheme[0] < 0x80U && length == 1U) return 0U;
+    if (length >= 2U && grapheme[0] == 0xc2U && grapheme[1] >= 0x80U && grapheme[1] <= 0x9fU) {
+        value = grapheme[1];
+    } else if (!tedit_utf8_validate(grapheme, length)) {
+        value = grapheme[0];
+    } else {
+        return 0U;
+    }
+    placeholder[0] = '<';
+    placeholder[1] = digits[value >> 4U];
+    placeholder[2] = digits[value & 0x0fU];
+    placeholder[3] = '>';
+    placeholder[4] = '\0';
+    return 4U;
+}
+
+size_t tedit_editor_grapheme_columns(const TeditEditor *editor, const uint8_t *grapheme,
+                                      size_t length, size_t visual) {
+    char placeholder[TEDIT_EDITOR_PLACEHOLDER_CAPACITY];
+    size_t width;
+    if (editor == NULL || grapheme == NULL || length == 0U) return 1U;
+    if (grapheme[0] == (uint8_t)'\t') {
+        unsigned tab_width = editor->tab_width > 0U ? editor->tab_width : 1U;
+        return tab_width - visual % tab_width;
+    }
+    width = tedit_editor_control_placeholder(grapheme, length, placeholder);
+    return width > 0U ? width : (size_t)tedit_utf8_grapheme_width(grapheme, length);
+}
+
+bool tedit_editor_grapheme_at(const TeditEditor *editor, size_t position, size_t end,
+                               size_t visual, uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY],
+                               size_t *length, size_t *columns) {
+    size_t available, copied, next;
+    if (editor == NULL || position >= end || end > editor->document.length) return false;
+    available = end - position;
+    if (available > TEDIT_EDITOR_GRAPHEME_CAPACITY) available = TEDIT_EDITOR_GRAPHEME_CAPACITY;
+    copied = tedit_document_copy(&editor->document, position, buffer, available);
+    if (copied == 0U) return false;
+    next = buffer[0] == (uint8_t)'\t' ? 1U : tedit_utf8_next_grapheme(buffer, copied, 0U);
+    if (next == 0U || next > copied) next = 1U;
+    *length = next;
+    *columns = tedit_editor_grapheme_columns(editor, buffer, next, visual);
+    return true;
+}
+
 size_t tedit_editor_line_visual_column(const TeditEditor *editor, size_t line, size_t offset) {
-    size_t position = tedit_document_line_start(&editor->document, line), column = 0U;
-    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], byte;
-    while (position < offset && position < editor->document.length) {
-        size_t take, next, copied;
-        if (!tedit_document_byte_at(&editor->document, position, &byte) ||
-            byte == (uint8_t)'\r' || byte == (uint8_t)'\n') break;
-        if (byte == (uint8_t)'\t') {
-            column += editor->tab_width - column % editor->tab_width; position++; continue;
-        }
-        take = editor->document.length - position;
-        if (take > sizeof(buffer)) take = sizeof(buffer);
-        copied = tedit_document_copy(&editor->document, position, buffer, take);
-        next = tedit_utf8_next_grapheme(buffer, copied, 0U);
-        if (next == 0U || position + next > offset) break;
-        column += (size_t)tedit_utf8_grapheme_width(buffer, next); position += next;
+    size_t position = tedit_document_line_start(&editor->document, line);
+    size_t end = tedit_document_line_end(&editor->document, line), column = 0U;
+    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
+    if (offset < end) end = offset;
+    while (position < end) {
+        size_t next, width;
+        if (!tedit_editor_grapheme_at(editor, position, end, column, buffer, &next, &width)) break;
+        column += width; position += next;
     }
     return column;
 }
@@ -422,23 +471,79 @@ size_t tedit_editor_line_visual_column(const TeditEditor *editor, size_t line, s
 size_t tedit_editor_offset_for_column(const TeditEditor *editor, size_t line, size_t wanted) {
     size_t position = tedit_document_line_start(&editor->document, line);
     size_t end = tedit_document_line_end(&editor->document, line), column = 0U;
-    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], byte;
+    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
     while (position < end) {
-        size_t width, next, copied, take;
-        if (!tedit_document_byte_at(&editor->document, position, &byte)) break;
-        if (byte == (uint8_t)'\t') {
-            width = editor->tab_width - column % editor->tab_width; next = 1U;
-        } else {
-            take = end - position; if (take > sizeof(buffer)) take = sizeof(buffer);
-            copied = tedit_document_copy(&editor->document, position, buffer, take);
-            next = tedit_utf8_next_grapheme(buffer, copied, 0U);
-            if (next == 0U) next = 1U;
-            width = (size_t)tedit_utf8_grapheme_width(buffer, next);
-        }
-        if (column + width > wanted) break;
+        size_t next, width;
+        if (!tedit_editor_grapheme_at(editor, position, end, column, buffer, &next, &width) ||
+            column + width > wanted) break;
         column += width; position += next;
     }
     return position;
+}
+
+/*
+ * Wrapped rows: a grapheme moves to the next row when it does not fit in the
+ * rest of the current one.  A grapheme wider than a whole row (a tab or a
+ * placeholder on a very narrow view) is shown clipped on its own row.
+ */
+static bool tedit_editor_wrap_step(const TeditEditor *editor, size_t columns, size_t end,
+                                    size_t *position, size_t *visual, size_t *row_column,
+                                    bool *new_row) {
+    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
+    size_t next, width, shown;
+    if (!tedit_editor_grapheme_at(editor, *position, end, *visual, buffer, &next, &width)) {
+        return false;
+    }
+    shown = width > columns ? columns : width;
+    *new_row = *row_column > 0U && shown > columns - *row_column;
+    if (*new_row) { *row_column = 0U; return true; }
+    *row_column += shown; *visual += width; *position += next;
+    return true;
+}
+
+size_t tedit_editor_wrap_rows(const TeditEditor *editor, size_t line, size_t columns) {
+    size_t position, end, visual = 0U, row_column = 0U, count = 1U;
+    bool new_row;
+    if (editor == NULL || columns < 1U) return 1U;
+    position = tedit_document_line_start(&editor->document, line);
+    end = tedit_document_line_end(&editor->document, line);
+    while (position < end &&
+           tedit_editor_wrap_step(editor, columns, end, &position, &visual, &row_column, &new_row)) {
+        if (new_row) count++;
+    }
+    return count;
+}
+
+void tedit_editor_wrap_row_start(const TeditEditor *editor, size_t line, size_t columns,
+                                  size_t row, size_t *position_out, size_t *visual_out) {
+    size_t position, end, visual = 0U, row_column = 0U, current = 0U;
+    bool new_row;
+    position = tedit_document_line_start(&editor->document, line);
+    end = tedit_document_line_end(&editor->document, line);
+    while (columns > 0U && current < row && position < end &&
+           tedit_editor_wrap_step(editor, columns, end, &position, &visual, &row_column, &new_row)) {
+        if (new_row) current++;
+    }
+    if (position_out != NULL) *position_out = position;
+    if (visual_out != NULL) *visual_out = visual;
+}
+
+size_t tedit_editor_wrap_row_of(const TeditEditor *editor, size_t line, size_t offset,
+                                 size_t columns) {
+    size_t position, end, visual = 0U, row_column = 0U, row = 0U;
+    bool new_row;
+    position = tedit_document_line_start(&editor->document, line);
+    end = tedit_document_line_end(&editor->document, line);
+    /* The row is the one the grapheme at offset is drawn on, so a grapheme
+     * that wraps to the next row counts there. */
+    while (columns > 0U && position < end && position <= offset) {
+        size_t before = position;
+        if (!tedit_editor_wrap_step(editor, columns, end, &position, &visual, &row_column,
+                                    &new_row)) break;
+        if (new_row) { row++; continue; }
+        if (before == offset) break;
+    }
+    return row;
 }
 
 static void tedit_editor_detect_eol(const TeditEditor *editor, uint8_t output[2], size_t *length) {

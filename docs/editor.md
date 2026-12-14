@@ -17,7 +17,16 @@ or the `lines` palette command toggles them. The gutter grows with line count.
 Text wrap is enabled by default. Long logical lines continue on the next visible
 screen row without inserting newline bytes or moving the document cursor
 horizontally. Turn **Text wrap** off in Editor Settings to use horizontal
-scrolling instead; the setting is local to the editor tab.
+scrolling instead; the setting is local to the editor tab. When a horizontally scrolled
+line starts in the middle of a tab or a wide character, only its visible
+columns are drawn (spaces for a tab, `<` for a cut wide character), so the rest
+of the line and mouse clicks keep their columns.
+
+File text never reaches the terminal unescaped. C0 control characters and DEL
+are shown in caret notation (`^[` for ESC, `^G` for BEL, `^?` for DEL) and C1
+controls U+0080-U+009F as `<9b>`-style hex, in red; each placeholder occupies
+as many columns as it shows, and cursor movement, selection, and clicks treat
+it as one character.
 
 Newline insertion preserves the document's detected LF, CRLF, or CR style and
 copies indentation. Pasted text (`Ctrl+V` or a bracketed terminal paste) is

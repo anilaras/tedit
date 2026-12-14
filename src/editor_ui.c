@@ -19,7 +19,8 @@ enum {
     TEDIT_EDITOR_COLOR_BLUE_BG = 44,
     TEDIT_EDITOR_COLOR_PANEL_BG = 40,
     TEDIT_EDITOR_COLOR_STATUS_BG = 46,
-    TEDIT_EDITOR_COLOR_LINE_NUMBER = 90
+    TEDIT_EDITOR_COLOR_LINE_NUMBER = 90,
+    TEDIT_EDITOR_COLOR_CONTROL = 91
 };
 
 enum { TEDIT_EDITOR_SETTINGS_COUNT = 9 };
@@ -155,110 +156,70 @@ static bool tedit_editor_ui_selected(const TeditEditor *editor, size_t start, si
     return start < high && end > low;
 }
 
-static bool tedit_editor_ui_line_grapheme(
-    const TeditEditor *editor, size_t position, size_t end, size_t visual,
-    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], uint8_t *first,
-    size_t *next, size_t *width) {
-    size_t available, copied;
-    if (!tedit_document_byte_at(&editor->document, position, first)) return false;
-    if (*first == (uint8_t)'\t') {
-        *next = 1U;
-        *width = editor->tab_width - visual % editor->tab_width;
-        return true;
-    }
-    available = end - position;
-    if (available > TEDIT_EDITOR_GRAPHEME_CAPACITY) {
-        available = TEDIT_EDITOR_GRAPHEME_CAPACITY;
-    }
-    copied = tedit_document_copy(&editor->document, position, buffer, available);
-    *next = tedit_utf8_next_grapheme(buffer, copied, 0U);
-    if (*next == 0U || *next > copied) *next = 1U;
-    *width = (size_t)tedit_utf8_grapheme_width(buffer, *next);
-    return true;
-}
-
 static size_t tedit_editor_ui_wrap_rows(const TeditEditor *editor,
                                          size_t line, int columns) {
-    size_t position, end, visual = 0U, segment_column = 0U, count = 1U;
-    if (columns < 1) return 1U;
-    position = tedit_document_line_start(&editor->document, line);
-    end = tedit_document_line_end(&editor->document, line);
-    while (position < end) {
-        uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-        size_t next, width, display_width;
-        if (!tedit_editor_ui_line_grapheme(
-                editor, position, end, visual, buffer, &first, &next,
-                &width)) {
-            break;
-        }
-        display_width = width > (size_t)columns ? (size_t)columns : width;
-        if (segment_column > 0U &&
-            display_width > (size_t)columns - segment_column) {
-            count++;
-            segment_column = 0U;
-        }
-        segment_column += display_width;
-        visual += width;
-        position += next;
-    }
-    return count;
+    return tedit_editor_wrap_rows(editor, line, columns > 0 ? (size_t)columns : 1U);
 }
 
 static void tedit_editor_ui_line_segment_start(
     const TeditEditor *editor, size_t line, int columns, size_t wanted_segment,
     size_t *position_out, size_t *visual_out) {
-    size_t position, end, visual = 0U, segment = 0U, segment_column = 0U;
-    position = tedit_document_line_start(&editor->document, line);
-    end = tedit_document_line_end(&editor->document, line);
-    while (position < end && segment < wanted_segment) {
-        uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-        size_t next, width, display_width;
-        if (!tedit_editor_ui_line_grapheme(
-                editor, position, end, visual, buffer, &first, &next,
-                &width)) {
-            break;
-        }
-        display_width = width > (size_t)columns ? (size_t)columns : width;
-        if (segment_column > 0U &&
-            display_width > (size_t)columns - segment_column) {
-            segment++;
-            segment_column = 0U;
-            continue;
-        }
-        segment_column += display_width;
-        visual += width;
-        position += next;
-    }
-    *position_out = position;
-    *visual_out = visual;
+    tedit_editor_wrap_row_start(editor, line, columns > 0 ? (size_t)columns : 1U,
+                                 wanted_segment, position_out, visual_out);
 }
 
 static size_t tedit_editor_ui_offset_segment(const TeditEditor *editor,
                                                size_t line, size_t offset,
                                                int columns) {
-    size_t position, end, visual = 0U, segment = 0U, segment_column = 0U;
-    position = tedit_document_line_start(&editor->document, line);
-    end = tedit_document_line_end(&editor->document, line);
-    while (position < end && position < offset) {
-        uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-        size_t next, width, display_width;
-        if (!tedit_editor_ui_line_grapheme(
-                editor, position, end, visual, buffer, &first, &next,
-                &width)) {
-            break;
+    return tedit_editor_wrap_row_of(editor, line, offset,
+                                     columns > 0 ? (size_t)columns : 1U);
+}
+
+/*
+ * Draws one grapheme at x, leaving out its first skip columns (scrolled past
+ * the left edge).  Tabs become spaces; control characters and invalid bytes
+ * become their visible placeholder, so file content never reaches the
+ * terminal raw; a wide character cut by the left edge shows '<' in the cells
+ * that remain.  Returns the columns drawn, or -1 when the grapheme does not
+ * fit before right.
+ */
+static int tedit_editor_ui_draw_grapheme(
+    TeditRenderer *renderer, int x, int y, int right, const uint8_t *buffer,
+    size_t length, size_t width, size_t skip, uint32_t foreground,
+    uint8_t attributes) {
+    char placeholder[TEDIT_EDITOR_PLACEHOLDER_CAPACITY];
+    size_t placeholder_width, cell;
+    int start = x;
+    if (buffer[0] == (uint8_t)'\t') {
+        for (cell = skip; cell < width && x < right; cell++) {
+            tedit_renderer_put(renderer, x++, y, ' ', foreground,
+                                TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
         }
-        display_width = width > (size_t)columns ? (size_t)columns : width;
-        if (segment_column > 0U &&
-            display_width > (size_t)columns - segment_column) {
-            segment++;
-            segment_column = 0U;
-            continue;
-        }
-        segment_column += display_width;
-        visual += width;
-        position += next;
+        return x - start;
     }
-    return segment;
+    placeholder_width = tedit_editor_control_placeholder(buffer, length, placeholder);
+    if (placeholder_width > 0U) {
+        for (cell = skip; cell < placeholder_width && x < right; cell++) {
+            tedit_renderer_put(renderer, x++, y, (uint32_t)(uint8_t)placeholder[cell],
+                                foreground == TEDIT_EDITOR_COLOR_YELLOW ?
+                                foreground : TEDIT_EDITOR_COLOR_CONTROL,
+                                TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
+        }
+        return x - start;
+    }
+    if (skip > 0U) {
+        for (cell = skip; cell < width && x < right; cell++) {
+            tedit_renderer_put(renderer, x++, y, '<', TEDIT_EDITOR_COLOR_MUTED,
+                                TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
+        }
+        return x - start;
+    }
+    if (width > (size_t)(right - x) ||
+        !tedit_renderer_put_utf8(renderer, x, y, buffer, length, (int)width,
+                                  foreground, TEDIT_EDITOR_COLOR_PANEL_BG, attributes)) {
+        return -1;
+    }
+    return (int)width;
 }
 
 static bool tedit_editor_ui_wrap_row_location(
@@ -473,24 +434,20 @@ static bool tedit_editor_ui_render_text(
         end = tedit_document_line_end(&editor->document, line);
         (void)tedit_editor_ui_syntax_prepare(editor, line);
         while (position < end && x < right) {
-            uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-            size_t available = end - position, copied, next, width;
+            uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
+            size_t next, width, skip = 0U;
             uint8_t attributes;
             uint32_t foreground = TEDIT_EDITOR_COLOR_TEXT;
             bool matching_bracket;
-            if (!tedit_document_byte_at(&editor->document, position, &first)) break;
-            if (first == (uint8_t)'\t') {
-                width = editor->tab_width - visual % editor->tab_width; next = 1U;
-            } else {
-                if (available > sizeof(buffer)) available = sizeof(buffer);
-                copied = tedit_document_copy(&editor->document, position, buffer, available);
-                next = tedit_utf8_next_grapheme(buffer, copied, 0U);
-                if (next == 0U || next > copied) next = 1U;
-                width = (size_t)tedit_utf8_grapheme_width(buffer, next);
-            }
+            int drawn;
+            if (!tedit_editor_grapheme_at(editor, position, end, visual, buffer,
+                                           &next, &width)) break;
             if (visual + width <= editor->scroll_column) {
                 visual += width; position += next; continue;
             }
+            /* Partly scrolled out: draw only the visible columns so later
+             * text keeps the same columns mouse mapping uses. */
+            if (visual < editor->scroll_column) skip = editor->scroll_column - visual;
             attributes = tedit_editor_ui_selected(editor, position, position + next) ?
                          (uint8_t)(TEDIT_ATTR_REVERSE | TEDIT_ATTR_UNDERLINE) : TEDIT_ATTR_NONE;
             matching_bracket = bracket_found &&
@@ -514,21 +471,10 @@ static bool tedit_editor_ui_render_text(
             if (position == editor->cursor) {
                 *cursor_x = x; *cursor_y = top + row; cursor_found = true;
             }
-            if (first == (uint8_t)'\t') {
-                size_t cell;
-                for (cell = 0U; cell < width && x < right; cell++) {
-                    tedit_renderer_put(renderer, x++, top + row, ' ',
-                                        foreground, TEDIT_EDITOR_COLOR_PANEL_BG,
-                                        attributes);
-                }
-            } else if (x + (int)width <= right) {
-                (void)tedit_renderer_put_utf8(renderer, x, top + row, buffer, next, (int)width,
-                                               foreground,
-                                               TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
-                x += (int)width;
-            } else {
-                break;
-            }
+            drawn = tedit_editor_ui_draw_grapheme(renderer, x, top + row, right, buffer, next,
+                                                   width, skip, foreground, attributes);
+            if (drawn < 0) break;
+            x += drawn;
             visual += width; position += next;
         }
         if (editor->cursor == end) {
@@ -613,14 +559,14 @@ static bool tedit_editor_ui_render_wrapped_text(
                 syntax_index++;
             }
             while (position < end) {
-                uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
+                uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
                 size_t next, width, display_width;
                 uint8_t attributes;
                 uint32_t foreground = TEDIT_EDITOR_COLOR_TEXT;
                 bool matching_bracket;
-                if (!tedit_editor_ui_line_grapheme(
-                        editor, position, end, visual, buffer, &first, &next,
-                        &width)) {
+                int drawn;
+                if (!tedit_editor_grapheme_at(editor, position, end, visual,
+                                               buffer, &next, &width)) {
                     break;
                 }
                 display_width = width > (size_t)columns ?
@@ -662,21 +608,11 @@ static bool tedit_editor_ui_render_wrapped_text(
                     *cursor_y = top + row;
                     cursor_found = true;
                 }
-                if (first == (uint8_t)'\t') {
-                    size_t cell;
-                    for (cell = 0U; cell < display_width && x < right; cell++) {
-                        tedit_renderer_put(
-                            renderer, x++, top + row, ' ', foreground,
-                            TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
-                    }
-                } else if (x + (int)width <= right) {
-                    (void)tedit_renderer_put_utf8(
-                        renderer, x, top + row, buffer, next, (int)width,
-                        foreground, TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
-                    x += (int)width;
-                } else {
-                    break;
-                }
+                drawn = tedit_editor_ui_draw_grapheme(
+                    renderer, x, top + row, right, buffer, next, width, 0U,
+                    foreground, attributes);
+                if (drawn < 0) break;
+                x += drawn;
                 visual += width;
                 position += next;
             }
