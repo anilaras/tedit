@@ -586,6 +586,7 @@ static void tedit_syntax_markdown_inline(
     TeditSyntaxState *state, TeditSyntaxSpan *spans, size_t span_capacity,
     size_t *count, TeditSyntaxStyle plain_style) {
     size_t scan_budget = length > SIZE_MAX / 4U ? SIZE_MAX : length * 4U;
+    size_t angle_unclosed_until = 0U;
     while (offset < length) {
         size_t start = offset, end;
         uint8_t byte = line[offset];
@@ -736,7 +737,11 @@ static void tedit_syntax_markdown_inline(
             offset = end;
             continue;
         }
-        if (byte == (uint8_t)'<') {
+        /*
+         * A failed scan for '>' stops at the same terminator for every later
+         * '<' before it, so remember that point and keep the scan linear.
+         */
+        if (byte == (uint8_t)'<' && offset >= angle_unclosed_until) {
             end = offset + 1U;
             while (end < length && line[end] != (uint8_t)'>' &&
                    line[end] != (uint8_t)'\r' && line[end] != (uint8_t)'\n') end++;
@@ -747,6 +752,7 @@ static void tedit_syntax_markdown_inline(
                 offset = end;
                 continue;
             }
+            angle_unclosed_until = end;
         }
         offset++;
         if (plain_style != TEDIT_SYNTAX_NORMAL) {

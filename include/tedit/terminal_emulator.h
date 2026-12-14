@@ -24,6 +24,7 @@ enum {
 typedef enum TeditVtParserState {
     TEDIT_VT_GROUND,
     TEDIT_VT_ESCAPE,
+    TEDIT_VT_ESCAPE_INTERMEDIATE,
     TEDIT_VT_CSI,
     TEDIT_VT_STRING,
     TEDIT_VT_STRING_ESCAPE
@@ -67,6 +68,8 @@ typedef struct TeditTerminalEmulator {
     int params[TEDIT_VT_MAX_PARAMS];
     size_t param_count;
     bool private_mode;
+    bool csi_intermediate;
+    bool csi_ignore;
     bool autowrap;
     bool pending_wrap;
     bool origin_mode;

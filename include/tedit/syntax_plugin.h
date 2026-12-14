@@ -51,6 +51,9 @@ typedef struct TeditSyntaxPlugin {
     char shebang[128];
     size_t max_line_bytes;
     TeditSyntaxPluginTokenizerV1 tokenize_line;
+    /* Descriptor named by the /proc/self/fd path the plugin was loaded from; valid when has_loader_fd. */
+    int loader_fd;
+    bool has_loader_fd;
     bool loaded;
 } TeditSyntaxPlugin;
 
@@ -60,6 +63,14 @@ bool tedit_syntax_plugin_validate_descriptor(
     const TeditSyntaxPluginDescriptorV1 *descriptor, char *error, size_t error_capacity);
 bool tedit_syntax_plugin_load(const char *path, TeditSyntaxPlugin *plugin,
                                char *error, size_t error_capacity);
+/*
+ * Loads a plugin only if the file still matches the approved identity. The
+ * identity is checked on an open descriptor before dlopen() runs any plugin
+ * code; see docs/security.md for the per-platform guarantees.
+ */
+bool tedit_syntax_plugin_load_identity(const TeditSyntaxPluginIdentity *approved,
+                                        TeditSyntaxPlugin *plugin,
+                                        char *error, size_t error_capacity);
 void tedit_syntax_plugin_unload(TeditSyntaxPlugin *plugin);
 bool tedit_syntax_plugin_matches(const TeditSyntaxPlugin *plugin, const char *path,
                                   const uint8_t *first_line, size_t first_line_length);
