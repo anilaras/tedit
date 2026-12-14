@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 bool test_syntax(void);
@@ -84,6 +85,31 @@ static bool test_markdown_syntax(void) {
         spans, sizeof(spans) / sizeof(spans[0]));
     return has_style(spans, count, TEDIT_SYNTAX_PREPROCESSOR) &&
            !state.in_markdown_fence;
+}
+
+/* Pathological Markdown lines must tokenize in linear time; the old '<' scan was quadratic. */
+static bool test_markdown_linear_scan(void) {
+    enum { TEST_MARKDOWN_LINE = 1024 * 1024 };
+    static const char *const fragments[] = { "<", "<a", "<\r", "[", "![", "`", "*a", "_" };
+    static uint8_t line[TEST_MARKDOWN_LINE];
+    TeditSyntaxDefinition definition;
+    TeditSyntaxSpan spans[64];
+    size_t fragment;
+    clock_t started = clock();
+    tedit_syntax_builtin_markdown(&definition);
+    for (fragment = 0U; fragment < sizeof(fragments) / sizeof(fragments[0]); fragment++) {
+        TeditSyntaxState state = { 0 };
+        size_t fragment_length = strlen(fragments[fragment]), length = 0U;
+        while (length + fragment_length <= sizeof(line)) {
+            memcpy(line + length, fragments[fragment], fragment_length);
+            length += fragment_length;
+        }
+        (void)tedit_syntax_tokenize(&definition, line, length, &state,
+                                     spans, sizeof(spans) / sizeof(spans[0]));
+    }
+    /* Each line is 1 MiB; a quadratic scan takes minutes, the linear one milliseconds. */
+    if (started == (clock_t)-1) return true;
+    return (double)(clock() - started) / (double)CLOCKS_PER_SEC < 20.0;
 }
 
 static bool fake_plugin_tokenize(const uint8_t *line, size_t length, uint64_t *state,
@@ -175,7 +201,7 @@ bool test_syntax(void) {
                                    &state, spans, sizeof(spans) / sizeof(spans[0]));
     if (!has_style(spans, count, TEDIT_SYNTAX_KEYWORD) ||
         !has_style(spans, count, TEDIT_SYNTAX_COMMENT)) return false;
-    if (!test_markdown_syntax()) return false;
+    if (!test_markdown_syntax() || !test_markdown_linear_scan()) return false;
     fd = mkstemp(path);
     if (fd < 0 || write(fd, config, sizeof(config) - 1U) != (ssize_t)(sizeof(config) - 1U) ||
         close(fd) != 0) {
