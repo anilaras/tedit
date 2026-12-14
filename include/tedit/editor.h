@@ -175,6 +175,9 @@ bool tedit_editor_undo(TeditEditor *editor);
 bool tedit_editor_redo(TeditEditor *editor);
 
 bool tedit_editor_find_next(TeditEditor *editor, bool backwards);
+/* Writes the Find prompt text that reproduces the current query: the literal
+ * text, or "hex:" followed by the bytes of a binary search. */
+void tedit_editor_search_prompt(const TeditEditor *editor, char *output, size_t capacity);
 bool tedit_editor_replace_current(TeditEditor *editor);
 size_t tedit_editor_replace_all(TeditEditor *editor);
 bool tedit_editor_goto_line(TeditEditor *editor, size_t one_based_line);

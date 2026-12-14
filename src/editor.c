@@ -244,19 +244,29 @@ static size_t tedit_editor_previous_grapheme(const TeditEditor *editor, size_t o
     return start + relative;
 }
 
+/*
+ * Overwrite mode replaces the grapheme under the cursor.  In a text document
+ * it never consumes a line break: typing at the end of a line inserts.
+ */
+static size_t tedit_editor_overwrite_length(const TeditEditor *editor) {
+    uint8_t byte;
+    if (editor->insert_mode || editor->cursor >= editor->document.length) return 0U;
+    if (editor->kind != TEDIT_EDITOR_TEXT) return 1U;
+    if (!tedit_document_byte_at(&editor->document, editor->cursor, &byte) ||
+        byte == (uint8_t)'\r' || byte == (uint8_t)'\n') return 0U;
+    return tedit_editor_next_grapheme(editor, editor->cursor) - editor->cursor;
+}
+
 static bool tedit_editor_replace_selection_or_insert(TeditEditor *editor,
-                                                       const uint8_t *data, size_t length) {
+                                                       const uint8_t *data, size_t length,
+                                                       bool allow_overwrite) {
     size_t start, end, remove_length = 0U;
     if (tedit_editor_has_selection(editor)) {
         tedit_editor_selection_range(editor, &start, &end);
         remove_length = end - start;
     } else {
         start = editor->cursor;
-        if (!editor->insert_mode && editor->cursor < editor->document.length) {
-            end = editor->kind == TEDIT_EDITOR_TEXT ?
-                  tedit_editor_next_grapheme(editor, editor->cursor) : editor->cursor + 1U;
-            remove_length = end - editor->cursor;
-        }
+        if (allow_overwrite) remove_length = tedit_editor_overwrite_length(editor);
     }
     if (!tedit_document_replace(&editor->document, start, remove_length, data, length)) return false;
     editor->cursor = start + length; editor->anchor = editor->cursor;
@@ -265,17 +275,22 @@ static bool tedit_editor_replace_selection_or_insert(TeditEditor *editor,
     return true;
 }
 
-bool tedit_editor_insert(TeditEditor *editor, const uint8_t *data, size_t length) {
+static bool tedit_editor_insert_mode(TeditEditor *editor, const uint8_t *data, size_t length,
+                                      bool allow_overwrite) {
     if (editor == NULL || (data == NULL && length != 0U)) return false;
     if (editor->kind == TEDIT_EDITOR_TEXT && !tedit_utf8_validate(data, length)) {
         tedit_editor_set_status(editor, "Paste rejected: text is not valid UTF-8.");
         return false;
     }
-    if (!tedit_editor_replace_selection_or_insert(editor, data, length)) {
+    if (!tedit_editor_replace_selection_or_insert(editor, data, length, allow_overwrite)) {
         tedit_editor_set_status(editor, "Document limit or memory allocation prevented insertion.");
         return false;
     }
     return true;
+}
+
+bool tedit_editor_insert(TeditEditor *editor, const uint8_t *data, size_t length) {
+    return tedit_editor_insert_mode(editor, data, length, true);
 }
 
 static size_t tedit_editor_utf8_expected(uint8_t byte) {
@@ -444,6 +459,27 @@ static void tedit_editor_detect_eol(const TeditEditor *editor, uint8_t output[2]
     output[0] = '\n'; *length = 1U;
 }
 
+static bool tedit_editor_ascii_equal(const char *left, const char *right) {
+    while (*left != '\0' && *right != '\0') {
+        if (tolower((unsigned char)*left) != tolower((unsigned char)*right)) return false;
+        left++; right++;
+    }
+    return *left == *right;
+}
+
+/*
+ * A trailing ':' opens an indented block only in languages where it does
+ * (Python, and YAML through a loaded definition).  In Markdown, plain text and
+ * C it is ordinary punctuation.
+ */
+static bool tedit_editor_colon_opens_block(const TeditEditor *editor) {
+    if (!editor->syntax_enabled || editor->syntax_plugin != NULL) return false;
+    return editor->syntax.flavor == TEDIT_SYNTAX_PYTHON ||
+           tedit_editor_ascii_equal(editor->syntax.id, "python") ||
+           tedit_editor_ascii_equal(editor->syntax.id, "yaml") ||
+           tedit_editor_ascii_equal(editor->syntax.id, "yml");
+}
+
 bool tedit_editor_newline(TeditEditor *editor) {
     uint8_t insertion[4098], byte;
     size_t eol_length, indentation = 0U, line, start, position, used;
@@ -464,7 +500,8 @@ bool tedit_editor_newline(TeditEditor *editor) {
         while (position > start) {
             if (!tedit_document_byte_at(&editor->document, --position, &byte)) break;
             if (byte == (uint8_t)' ' || byte == (uint8_t)'\t') continue;
-            extra = byte == (uint8_t)'{' || byte == (uint8_t)':';
+            extra = byte == (uint8_t)'{' ||
+                    (byte == (uint8_t)':' && tedit_editor_colon_opens_block(editor));
             break;
         }
         if (extra) {
@@ -475,7 +512,8 @@ bool tedit_editor_newline(TeditEditor *editor) {
             }
         }
     }
-    return tedit_editor_insert(editor, insertion, used + indentation);
+    /* Enter splits the line even in overwrite mode; it never replaces text. */
+    return tedit_editor_insert_mode(editor, insertion, used + indentation, false);
 }
 
 bool tedit_editor_backspace(TeditEditor *editor) {
@@ -582,15 +620,23 @@ bool tedit_editor_tab(TeditEditor *editor, bool reverse) {
         return tedit_editor_indent_selection(editor, reverse);
     }
     if (reverse) {
+        /* Same rule as an outdented selection: one leading tab, or up to one
+         * indentation width of leading spaces. */
         size_t start;
+        uint8_t byte;
         line = tedit_editor_current_line(editor);
         start = tedit_document_line_start(&editor->document, line);
         count = 0U;
-        while (count < editor->tab_width && start + count < editor->document.length) {
-            uint8_t byte;
-            if (!tedit_document_byte_at(&editor->document, start + count, &byte) ||
-                byte != (uint8_t)' ') break;
-            count++;
+        if (start < editor->document.length &&
+            tedit_document_byte_at(&editor->document, start, &byte) &&
+            byte == (uint8_t)'\t') {
+            count = 1U;
+        } else {
+            while (count < editor->tab_width && start + count < editor->document.length &&
+                   tedit_document_byte_at(&editor->document, start + count, &byte) &&
+                   byte == (uint8_t)' ') {
+                count++;
+            }
         }
         if (count == 0U) return true;
         if (!tedit_document_delete(&editor->document, start, count)) return false;
@@ -939,19 +985,59 @@ void tedit_editor_move(TeditEditor *editor, TeditEditorMove movement, bool exten
     editor->hex_high_nibble = true;
 }
 
-bool tedit_editor_undo(TeditEditor *editor) {
-    if (editor == NULL || !tedit_document_undo(&editor->document)) return false;
-    if (editor->cursor > editor->document.length) editor->cursor = editor->document.length;
+/*
+ * Returns the start of the grapheme containing offset, or offset itself when
+ * it is already a boundary.  HEX documents have a boundary at every byte.
+ */
+static size_t tedit_editor_snap_boundary(const TeditEditor *editor, size_t offset) {
+    size_t position;
+    if (offset >= editor->document.length) return editor->document.length;
+    if (editor->kind != TEDIT_EDITOR_TEXT || offset == 0U) return offset;
+    position = tedit_editor_previous_grapheme(editor, offset);
+    if (position >= offset) return offset;
+    while (position < offset) {
+        size_t next = tedit_editor_next_grapheme(editor, position);
+        if (next >= offset) return next == offset ? offset : position;
+        position = next;
+    }
+    return offset;
+}
+
+/*
+ * Undo and redo place the cursor where the edit happened: after the restored
+ * text in a text document, on the changed byte in a HEX document.  Any
+ * selection, partial UTF-8 input and half-typed HEX byte are discarded.
+ */
+static void tedit_editor_history_applied(TeditEditor *editor, size_t offset,
+                                          size_t length, const char *status) {
+    size_t target = editor->kind == TEDIT_EDITOR_TEXT ? offset + length : offset;
+    editor->cursor = tedit_editor_snap_boundary(editor, target);
+    editor->anchor = editor->cursor;
+    editor->selection_active = false;
+    editor->hex_high_nibble = true;
+    editor->pending_utf8_length = 0U;
+    editor->pending_utf8_expected = 0U;
     tedit_editor_document_changed(editor);
-    tedit_editor_clear_selection(editor); tedit_editor_set_status(editor, "Undo.");
+    tedit_editor_set_status(editor, status);
+}
+
+bool tedit_editor_undo(TeditEditor *editor) {
+    size_t offset, length;
+    if (editor == NULL || !tedit_document_can_undo(&editor->document)) return false;
+    offset = editor->document.history[editor->document.history_index - 1U].offset;
+    length = editor->document.history[editor->document.history_index - 1U].before_length;
+    if (!tedit_document_undo(&editor->document)) return false;
+    tedit_editor_history_applied(editor, offset, length, "Undo.");
     return true;
 }
 
 bool tedit_editor_redo(TeditEditor *editor) {
-    if (editor == NULL || !tedit_document_redo(&editor->document)) return false;
-    if (editor->cursor > editor->document.length) editor->cursor = editor->document.length;
-    tedit_editor_document_changed(editor);
-    tedit_editor_clear_selection(editor); tedit_editor_set_status(editor, "Redo.");
+    size_t offset, length;
+    if (editor == NULL || !tedit_document_can_redo(&editor->document)) return false;
+    offset = editor->document.history[editor->document.history_index].offset;
+    length = editor->document.history[editor->document.history_index].after_length;
+    if (!tedit_document_redo(&editor->document)) return false;
+    tedit_editor_history_applied(editor, offset, length, "Redo.");
     return true;
 }
 
@@ -1003,46 +1089,101 @@ static bool tedit_editor_match_at(const TeditEditor *editor, size_t offset) {
     return true;
 }
 
+/* Both steps move strictly, so every scan below terminates. */
+static size_t tedit_editor_search_step_forward(const TeditEditor *editor, size_t position) {
+    if (position >= editor->document.length) return editor->document.length;
+    return editor->kind == TEDIT_EDITOR_TEXT ?
+           tedit_editor_next_grapheme(editor, position) : position + 1U;
+}
+
+static size_t tedit_editor_search_step_backward(const TeditEditor *editor, size_t position) {
+    size_t previous;
+    if (position == 0U) return 0U;
+    if (editor->kind != TEDIT_EDITOR_TEXT) return position - 1U;
+    previous = tedit_editor_previous_grapheme(editor, position);
+    return previous < position ? previous : position - 1U;
+}
+
+static bool tedit_editor_search_found(TeditEditor *editor, size_t position) {
+    editor->anchor = position; editor->cursor = position + editor->search_length;
+    editor->selection_active = true;
+    editor->preferred_column = SIZE_MAX;
+    editor->hex_high_nibble = true;
+    tedit_editor_set_status(editor, "Match found.");
+    return true;
+}
+
+/*
+ * Forward search starts at the cursor, or after the current selection, and
+ * wraps to the start.  Backward search looks for a match starting before the
+ * cursor or the current selection and wraps to the end, so repeating it walks
+ * through earlier matches instead of finding the current one again.
+ */
 bool tedit_editor_find_next(TeditEditor *editor, bool backwards) {
-    size_t position, start;
+    size_t position, limit, low, high, length;
     if (editor == NULL || editor->search_length == 0U) return false;
-    start = backwards ?
-                       (editor->cursor > 0U ?
-                        (editor->kind == TEDIT_EDITOR_TEXT ?
-                         tedit_editor_previous_grapheme(editor,
-                                                        editor->cursor) :
-                         editor->cursor - 1U) :
-                        editor->document.length) :
-                       (tedit_editor_has_selection(editor) ?
-                        (editor->cursor > editor->anchor ? editor->cursor : editor->anchor) : editor->cursor);
-    position = start;
-    for (;;) {
-        if (tedit_editor_match_at(editor, position)) {
-            editor->anchor = position; editor->cursor = position + editor->search_length;
-            editor->selection_active = true;
-            editor->preferred_column = SIZE_MAX;
-            tedit_editor_set_status(editor, "Match found."); return true;
-        }
-        if (backwards) {
-            if (position == 0U) position = editor->document.length;
-            else {
-                position = editor->kind == TEDIT_EDITOR_TEXT ?
-                           tedit_editor_previous_grapheme(editor, position) :
-                           position - 1U;
-            }
-        } else {
-            if (position >= editor->document.length) {
-                position = 0U;
-            } else {
-                position = editor->kind == TEDIT_EDITOR_TEXT ?
-                           tedit_editor_next_grapheme(editor, position) :
-                           position + 1U;
-                if (position > editor->document.length) position = 0U;
+    length = editor->document.length;
+    low = editor->cursor < editor->anchor ? editor->cursor : editor->anchor;
+    high = editor->cursor > editor->anchor ? editor->cursor : editor->anchor;
+    if (!tedit_editor_has_selection(editor)) low = high = editor->cursor;
+    limit = tedit_editor_snap_boundary(editor, backwards ? low : high);
+    if (backwards) {
+        position = limit;
+        while (position > 0U) {
+            position = tedit_editor_search_step_backward(editor, position);
+            if (tedit_editor_match_at(editor, position)) {
+                return tedit_editor_search_found(editor, position);
             }
         }
-        if (position == start) break;
+        position = length;
+        while (position > limit) {
+            position = tedit_editor_search_step_backward(editor, position);
+            if (position < limit) break;
+            if (tedit_editor_match_at(editor, position)) {
+                return tedit_editor_search_found(editor, position);
+            }
+        }
+    } else {
+        for (position = limit; position < length;
+             position = tedit_editor_search_step_forward(editor, position)) {
+            if (tedit_editor_match_at(editor, position)) {
+                return tedit_editor_search_found(editor, position);
+            }
+        }
+        for (position = 0U; position < limit;
+             position = tedit_editor_search_step_forward(editor, position)) {
+            if (tedit_editor_match_at(editor, position)) {
+                return tedit_editor_search_found(editor, position);
+            }
+        }
     }
     tedit_editor_set_status(editor, "No match found."); return false;
+}
+
+void tedit_editor_search_prompt(const TeditEditor *editor, char *output, size_t capacity) {
+    static const char digits[] = "0123456789ABCDEF";
+    size_t used = 0U, index, length;
+    if (output == NULL || capacity == 0U) return;
+    output[0] = '\0';
+    if (editor == NULL) return;
+    length = editor->search_length < sizeof(editor->search) ?
+             editor->search_length : sizeof(editor->search);
+    if (!editor->search_is_binary) {
+        if (length >= capacity) length = capacity - 1U;
+        if (length > 0U) memcpy(output, editor->search, length);
+        output[length] = '\0';
+        return;
+    }
+    if (capacity < 5U) return;
+    memcpy(output, "hex:", 4U); used = 4U;
+    /* Each byte needs a separator and two digits; stop at the last that fits. */
+    for (index = 0U; index < length && capacity - used > 3U; index++) {
+        uint8_t byte = (uint8_t)editor->search[index];
+        if (index > 0U) output[used++] = ' ';
+        output[used++] = digits[byte >> 4U];
+        output[used++] = digits[byte & 0x0fU];
+    }
+    output[used] = '\0';
 }
 
 bool tedit_editor_replace_current(TeditEditor *editor) {

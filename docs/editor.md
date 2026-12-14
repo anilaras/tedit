@@ -23,7 +23,13 @@ Newline insertion preserves the document's detected LF, CRLF, or CR style and
 copies indentation. Pasted text (`Ctrl+V` or a bracketed terminal paste) is
 converted to the same line-ending style, so CRLF, CR, and LF in the clipboard
 never produce mixed endings; a document without line breaks uses LF. HEX tabs
-paste bytes unchanged. Multi-line Tab/Shift-Tab is one undoable edit.
+paste bytes unchanged. Auto-indent adds one level after a line ending in `{`,
+and after a trailing `:` only in Python or YAML (where a colon opens a block).
+Shift-Tab removes one leading tab or up to one indentation width of spaces from
+the current line, or from every selected line. Multi-line Tab/Shift-Tab is one
+undoable edit. Overwrite mode replaces the grapheme under the cursor but never a
+line break: typing at the end of a line inserts, and Enter always splits the
+line.
 
 Text folding is enabled by default for text tabs. A line with a balanced
 brace-delimited block shows `-` in the line-number gutter; click it or press
@@ -33,7 +39,10 @@ state is intentionally cleared after an edit so changed line numbers cannot
 hide unrelated content.
 
 `Ctrl+F` opens the Find field in every text tab. Enter searches forward from
-the cursor; opening Find again restores the previous query for the next match.
+the cursor (or after the current match) and wraps around; opening Find again
+restores the previous query, including a HEX `hex:` byte search, for the next
+match. Undo and redo move the cursor to the edited text (after restored text)
+and clear the selection.
 `Ctrl+H` opens Find/Replace. Search text is kept per tab and may contain UTF-8.
 
 `F1` opens the editor-specific help page. It documents file operations, search

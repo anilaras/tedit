@@ -1723,9 +1723,11 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
         (void)tedit_app_save_editor(&tab->editor, false, error, sizeof(error));
         break;
     case ACTION_EDITOR_FIND:
-        tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND,
-                                     tab->editor.search_is_binary ?
-                                     "hex:" : tab->editor.search);
+        {
+            char prompt[TEDIT_EDITOR_INPUT_CAPACITY];
+            tedit_editor_search_prompt(&tab->editor, prompt, sizeof(prompt));
+            tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND, prompt);
+        }
         break;
     case ACTION_EDITOR_FIND_NEXT: (void)tedit_editor_find_next(&tab->editor, false); break;
     case ACTION_EDITOR_REPLACE:
@@ -1746,9 +1748,9 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
                 tab->editor.modal = TEDIT_EDITOR_MODAL_NONE;
                 tab->editor.line_numbers = !tab->editor.line_numbers;
             } else if (strcmp(tab->editor.input, "find") == 0) {
-                tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND,
-                                             tab->editor.search_is_binary ?
-                                             "hex:" : tab->editor.search);
+                char prompt[TEDIT_EDITOR_INPUT_CAPACITY];
+                tedit_editor_search_prompt(&tab->editor, prompt, sizeof(prompt));
+                tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND, prompt);
             } else if (strcmp(tab->editor.input, "goto") == 0) {
                 tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_GOTO, "");
             } else if (strcmp(tab->editor.input, "lint") == 0) {

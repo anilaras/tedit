@@ -93,7 +93,8 @@ before the shared object is executed.
 The same save, selection, clipboard, undo, find, and tab controls apply.
 `Tab`/`Shift+Tab` switches HEX nibble and ASCII focus. Go-to accepts decimal or
 `0x` offsets. Search accepts ASCII text or raw bytes prefixed with `hex:`, for
-example `hex: DE AD BE EF`.
+example `hex: DE AD BE EF`. Reopening Find shows the previous byte query in the
+same `hex:` form.
 
 ## Modals and mouse
 

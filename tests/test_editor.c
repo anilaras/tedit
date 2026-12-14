@@ -168,7 +168,117 @@ static bool test_hex_editor(void) {
 fail:
     tedit_editor_destroy(&editor); return false;
 }
+
 #define EDITOR_TEXT(literal) (const uint8_t *)(literal), sizeof(literal) - 1U
+
+static bool test_editor_undo_cursor(void) {
+    TeditEditor editor;
+    static const uint8_t hex_initial[] = { 0x11U, 0x22U };
+    static const uint8_t hex_expected[] = { 0x50U, 0x11U, 0x22U };
+    bool ok;
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    /* Undo used to leave the cursor inside the euro sign, so typing split it. */
+    ok = tedit_editor_new_text(&editor, EDITOR_TEXT("\xe2\x82\xac"), false);
+    editor.cursor = editor.anchor = 0U;
+    ok = ok && tedit_editor_input_byte(&editor, 'a') &&
+         tedit_editor_input_byte(&editor, 'b') && tedit_editor_undo(&editor) &&
+         editor.cursor == 1U && tedit_editor_input_byte(&editor, 'x') &&
+         editor_equals(&editor, EDITOR_TEXT("ax\xe2\x82\xac"));
+    /* Undo restores deleted text and leaves the cursor after it; redo returns
+     * to the deletion point. */
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("hello"), false);
+    editor.anchor = 1U; editor.cursor = 4U; editor.selection_active = true;
+    ok = ok && tedit_editor_delete_selection(&editor) && editor.cursor == 1U;
+    editor.cursor = editor.anchor = 2U;
+    ok = ok && tedit_editor_undo(&editor) && editor.cursor == 4U &&
+         !tedit_editor_has_selection(&editor) &&
+         editor_equals(&editor, EDITOR_TEXT("hello")) &&
+         tedit_editor_redo(&editor) && editor.cursor == 1U &&
+         editor_equals(&editor, EDITOR_TEXT("ho"));
+    tedit_editor_destroy(&editor);
+    if (!ok) return false;
+    /* A half-typed HEX byte must not survive undo and edit the wrong byte. */
+    tedit_editor_init(&editor, TEDIT_EDITOR_HEX);
+    ok = tedit_document_set(&editor.document, hex_initial, sizeof(hex_initial)) &&
+         tedit_editor_hex_input(&editor, 'A') && !editor.hex_high_nibble &&
+         tedit_editor_undo(&editor) && editor.hex_high_nibble && editor.cursor == 0U &&
+         tedit_editor_hex_input(&editor, '5') &&
+         editor_equals(&editor, hex_expected, sizeof(hex_expected));
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
+static bool test_editor_find_regressions(void) {
+    TeditEditor editor;
+    static const size_t expected[] = { 16U, 8U, 0U, 16U };
+    size_t index;
+    bool ok;
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    /* A cursor inside a code point used to make the wrap-around loop endless. */
+    ok = tedit_editor_new_text(&editor, EDITOR_TEXT("a\xe2\x82\xac"), false);
+    editor.cursor = editor.anchor = 2U;
+    memcpy(editor.search, "zz", 2U); editor.search_length = 2U;
+    ok = ok && !tedit_editor_find_next(&editor, false) &&
+         !tedit_editor_find_next(&editor, true);
+    editor.cursor = editor.anchor = 2U; editor.selection_active = false;
+    memcpy(editor.search, "a", 1U); editor.search_length = 1U;
+    ok = ok && tedit_editor_find_next(&editor, false) && editor.anchor == 0U;
+    /* Backward search walks through earlier matches and then wraps. */
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("foo bar foo bar foo"), false);
+    memcpy(editor.search, "foo", 3U); editor.search_length = 3U;
+    for (index = 0U; ok && index < sizeof(expected) / sizeof(expected[0]); index++) {
+        ok = tedit_editor_find_next(&editor, true) && editor.anchor == expected[index] &&
+             editor.cursor == expected[index] + 3U;
+    }
+    ok = ok && tedit_editor_find_next(&editor, false) && editor.anchor == 0U;
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
+static bool test_editor_typing_regressions(void) {
+    TeditEditor editor;
+    bool ok;
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    /* Overwrite mode inserts at the end of a line instead of joining lines. */
+    ok = tedit_editor_new_text(&editor, EDITOR_TEXT("ab\ncd"), false);
+    editor.insert_mode = false; editor.cursor = editor.anchor = 2U;
+    ok = ok && tedit_editor_input_byte(&editor, 'X') &&
+         editor_equals(&editor, EDITOR_TEXT("abX\ncd"));
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("ab\r\ncd"), false);
+    editor.cursor = editor.anchor = 2U;
+    ok = ok && tedit_editor_input_byte(&editor, 'X') &&
+         editor_equals(&editor, EDITOR_TEXT("abX\r\ncd"));
+    editor.cursor = editor.anchor = 0U;
+    ok = ok && tedit_editor_input_byte(&editor, 'Z') &&
+         editor_equals(&editor, EDITOR_TEXT("ZbX\r\ncd"));
+    /* Enter in overwrite mode splits the line without replacing text. */
+    editor.auto_indent = false;
+    ok = ok && tedit_editor_newline(&editor) &&
+         editor_equals(&editor, EDITOR_TEXT("Z\r\nbX\r\ncd"));
+    editor.insert_mode = true; editor.auto_indent = true;
+    /* Shift+Tab without a selection removes a leading tab like it does for a
+     * selection, or at most one indentation width of spaces. */
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("\t\tfoo"), false) &&
+         tedit_editor_tab(&editor, true) && editor_equals(&editor, EDITOR_TEXT("\tfoo")) &&
+         editor.cursor == 4U;
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("      bar"), false) &&
+         tedit_editor_tab(&editor, true) && editor_equals(&editor, EDITOR_TEXT("  bar"));
+    /* A trailing ':' only indents in languages where it opens a block. */
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("Note:"), false) &&
+         tedit_editor_newline(&editor) && editor_equals(&editor, EDITOR_TEXT("Note:\n"));
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("Note:"), false);
+    tedit_syntax_builtin_markdown(&editor.syntax); editor.syntax_enabled = true;
+    ok = ok && tedit_editor_newline(&editor) && editor_equals(&editor, EDITOR_TEXT("Note:\n"));
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("if ready:"), false);
+    tedit_syntax_builtin_python(&editor.syntax); editor.syntax_enabled = true;
+    ok = ok && tedit_editor_newline(&editor) &&
+         editor_equals(&editor, EDITOR_TEXT("if ready:\n    "));
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("int main(void) {"), false) &&
+         tedit_editor_newline(&editor) &&
+         editor_equals(&editor, EDITOR_TEXT("int main(void) {\n    "));
+    tedit_editor_destroy(&editor);
+    return ok;
+}
 
 static bool test_editor_paste_line_endings(void) {
     TeditEditor editor;
@@ -204,6 +314,27 @@ static bool test_editor_paste_line_endings(void) {
     return ok;
 }
 
+static bool test_editor_search_prompt(void) {
+    TeditEditor editor;
+    char prompt[64];
+    bool ok;
+    tedit_editor_init(&editor, TEDIT_EDITOR_HEX);
+    memcpy(editor.search, "\x00\xff\x41", 3U); editor.search_length = 3U;
+    editor.search_is_binary = true;
+    tedit_editor_search_prompt(&editor, prompt, sizeof(prompt));
+    ok = strcmp(prompt, "hex:00 FF 41") == 0;
+    tedit_editor_search_prompt(&editor, prompt, 9U);
+    ok = ok && strcmp(prompt, "hex:00") == 0;
+    editor.search_is_binary = false;
+    memcpy(editor.search, "abc", 4U); editor.search_length = 3U;
+    tedit_editor_search_prompt(&editor, prompt, sizeof(prompt));
+    ok = ok && strcmp(prompt, "abc") == 0;
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
 bool test_editor(void) {
-    return test_text_editor() && test_hex_editor() && test_editor_paste_line_endings();
+    return test_text_editor() && test_hex_editor() && test_editor_undo_cursor() &&
+           test_editor_find_regressions() && test_editor_typing_regressions() &&
+           test_editor_paste_line_endings() && test_editor_search_prompt();
 }
