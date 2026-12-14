@@ -281,7 +281,8 @@ Copy/paste always works through TEDIT's internal clipboard. When installed,
 directly without a shell and integrated into the `poll()` loop. If none is
 available or a helper fails, the internal clipboard remains usable.
 `--osc52 on` additionally publishes copies up to 4 KiB through OSC52; TEDIT
-does not query or accept clipboard data over OSC52.
+does not query or accept clipboard data over OSC52. Text pasted into a
+text tab takes the document's line-ending style; HEX tabs paste exact bytes.
 
 ## Safety notes
 

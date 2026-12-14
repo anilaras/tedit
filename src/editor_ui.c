@@ -1909,6 +1909,10 @@ static bool tedit_editor_ui_key_reveals_cursor(
 TeditAction tedit_editor_ui_input_action(TeditUi *ui, TeditEditor *editor,
                                            const TeditInputEvent *event) {
     if (ui == NULL || editor == NULL || event == NULL) return ACTION_NONE;
+    /* A CR that ended one bracketed paste must not swallow a later LF. */
+    if (event->type != TEDIT_INPUT_KEY || event->key != TEDIT_KEY_PASTE) {
+        editor->paste_pending_cr = false;
+    }
     if (ui->new_tab_menu_open) return tedit_ui_new_tab_menu_action(ui, event);
     if (event->type == TEDIT_INPUT_MOUSE) {
         int panel_height = tedit_editor_ui_diagnostic_panel_height(
@@ -2296,6 +2300,7 @@ TeditAction tedit_editor_ui_input_action(TeditUi *ui, TeditEditor *editor,
         }
     }
     if (event->key == TEDIT_KEY_PRINTABLE || event->key == TEDIT_KEY_PASTE) {
+        editor->pending_input_paste = event->key == TEDIT_KEY_PASTE;
         editor->pending_input_length =
             event->text_length > 0U ? event->text_length : 1U;
         if (editor->pending_input_length > sizeof(editor->pending_input)) {

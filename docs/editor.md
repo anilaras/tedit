@@ -20,7 +20,10 @@ horizontally. Turn **Text wrap** off in Editor Settings to use horizontal
 scrolling instead; the setting is local to the editor tab.
 
 Newline insertion preserves the document's detected LF, CRLF, or CR style and
-copies indentation. Multi-line Tab/Shift-Tab is one undoable edit.
+copies indentation. Pasted text (`Ctrl+V` or a bracketed terminal paste) is
+converted to the same line-ending style, so CRLF, CR, and LF in the clipboard
+never produce mixed endings; a document without line breaks uses LF. HEX tabs
+paste bytes unchanged. Multi-line Tab/Shift-Tab is one undoable edit.
 
 Text folding is enabled by default for text tabs. A line with a balanced
 brace-delimited block shows `-` in the line-number gutter; click it or press

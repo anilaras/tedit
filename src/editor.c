@@ -311,6 +311,73 @@ bool tedit_editor_input_byte(TeditEditor *editor, uint8_t byte) {
     }
 }
 
+static void tedit_editor_detect_eol(const TeditEditor *editor, uint8_t output[2], size_t *length);
+
+/*
+ * Pasted text adopts the document's line-ending style, so pasting CRLF text
+ * into an LF file (or the reverse) never produces mixed line endings.  HEX
+ * documents keep pasted bytes verbatim.
+ */
+bool tedit_editor_paste(TeditEditor *editor, const uint8_t *data, size_t length) {
+    uint8_t eol[2], *output;
+    size_t eol_length, index, breaks = 0U, used = 0U, capacity;
+    bool result;
+    if (editor == NULL || (data == NULL && length != 0U)) return false;
+    editor->paste_pending_cr = false;
+    if (editor->kind != TEDIT_EDITOR_TEXT) return tedit_editor_insert(editor, data, length);
+    for (index = 0U; index < length; index++) {
+        if (data[index] == (uint8_t)'\r' || data[index] == (uint8_t)'\n') breaks++;
+    }
+    if (breaks == 0U) return tedit_editor_insert(editor, data, length);
+    tedit_editor_detect_eol(editor, eol, &eol_length);
+    /* Each break shrinks to at most two bytes, so length + breaks suffices. */
+    if (breaks > SIZE_MAX - length) return false;
+    capacity = length + breaks;
+    output = malloc(capacity);
+    if (output == NULL) {
+        tedit_editor_set_status(editor, "Cannot allocate memory for the pasted text.");
+        return false;
+    }
+    for (index = 0U; index < length; index++) {
+        if (data[index] == (uint8_t)'\r' || data[index] == (uint8_t)'\n') {
+            if (data[index] == (uint8_t)'\r' && index + 1U < length &&
+                data[index + 1U] == (uint8_t)'\n') index++;
+            memcpy(output + used, eol, eol_length); used += eol_length;
+        } else {
+            output[used++] = data[index];
+        }
+    }
+    result = tedit_editor_insert(editor, output, used);
+    free(output);
+    return result;
+}
+
+/*
+ * Bracketed paste arrives one byte at a time.  A CR is converted when it
+ * arrives, and an LF directly after it is then dropped, so CRLF, CR and LF all
+ * become one document line ending.
+ */
+bool tedit_editor_paste_byte(TeditEditor *editor, uint8_t byte) {
+    uint8_t eol[2];
+    size_t eol_length;
+    bool after_cr;
+    if (editor == NULL) return false;
+    if (editor->kind != TEDIT_EDITOR_TEXT) {
+        editor->paste_pending_cr = false;
+        return tedit_editor_input_byte(editor, byte);
+    }
+    after_cr = editor->paste_pending_cr;
+    editor->paste_pending_cr = byte == (uint8_t)'\r';
+    if (byte == (uint8_t)'\n' && after_cr) return true;
+    if (byte != (uint8_t)'\r' && byte != (uint8_t)'\n') return tedit_editor_input_byte(editor, byte);
+    if (editor->pending_utf8_length > 0U) {
+        editor->pending_utf8_length = 0U; editor->pending_utf8_expected = 0U;
+        tedit_editor_set_status(editor, "Incomplete UTF-8 input ignored.");
+    }
+    tedit_editor_detect_eol(editor, eol, &eol_length);
+    return tedit_editor_insert(editor, eol, eol_length);
+}
+
 static size_t tedit_editor_current_line(const TeditEditor *editor) {
     size_t line = 0U;
     tedit_document_offset_position(&editor->document, editor->cursor, &line, NULL);

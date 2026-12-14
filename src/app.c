@@ -1008,8 +1008,8 @@ static void tedit_app_paste_bytes(TeditApp *app, TeditTab *tab) {
             tedit_ui_set_status(&tab->ui,
                                  "Clipboard bytes queued for transmission.");
         }
-    } else if (!tedit_editor_insert(&tab->editor, app->clipboard.data,
-                                      app->clipboard.length)) {
+    } else if (!tedit_editor_paste(&tab->editor, app->clipboard.data,
+                                     app->clipboard.length)) {
         tedit_editor_set_status(&tab->editor,
                                  "Clipboard data is not valid for this editor.");
     } else {
@@ -1558,10 +1558,13 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
             for (input_index = 0U;
                  input_index < tab->editor.pending_input_length;
                  input_index++) {
-                (void)tedit_editor_input_byte(
-                    &tab->editor, tab->editor.pending_input[input_index]);
+                uint8_t byte = tab->editor.pending_input[input_index];
+                (void)(tab->editor.pending_input_paste ?
+                       tedit_editor_paste_byte(&tab->editor, byte) :
+                       tedit_editor_input_byte(&tab->editor, byte));
             }
             tab->editor.pending_input_length = 0U;
+            tab->editor.pending_input_paste = false;
         }
         break;
     case ACTION_EDITOR_NEWLINE:

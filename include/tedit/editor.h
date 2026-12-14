@@ -102,6 +102,8 @@ typedef struct TeditEditor {
     uint8_t pending_utf8[4];
     uint8_t pending_input[4];
     size_t pending_input_length;
+    bool pending_input_paste;
+    bool paste_pending_cr;
     size_t pending_utf8_length;
     size_t pending_utf8_expected;
     size_t pending_target;
@@ -159,6 +161,10 @@ bool tedit_editor_delete_selection(TeditEditor *editor);
 size_t tedit_editor_selection_graphemes(TeditEditor *editor);
 
 bool tedit_editor_insert(TeditEditor *editor, const uint8_t *data, size_t length);
+/* Inserts pasted text; in text mode its line endings follow the document. */
+bool tedit_editor_paste(TeditEditor *editor, const uint8_t *data, size_t length);
+/* One byte of a bracketed paste, with the same line-ending rule. */
+bool tedit_editor_paste_byte(TeditEditor *editor, uint8_t byte);
 bool tedit_editor_input_byte(TeditEditor *editor, uint8_t byte);
 bool tedit_editor_newline(TeditEditor *editor);
 bool tedit_editor_backspace(TeditEditor *editor);

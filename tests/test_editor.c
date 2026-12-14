@@ -168,7 +168,42 @@ static bool test_hex_editor(void) {
 fail:
     tedit_editor_destroy(&editor); return false;
 }
+#define EDITOR_TEXT(literal) (const uint8_t *)(literal), sizeof(literal) - 1U
+
+static bool test_editor_paste_line_endings(void) {
+    TeditEditor editor;
+    static const char pasted[] = "one\r\ntwo\nthree\r";
+    size_t index;
+    bool ok;
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    ok = tedit_editor_new_text(&editor, EDITOR_TEXT("a\nb"), false);
+    editor.cursor = editor.anchor = 1U;
+    ok = ok && tedit_editor_paste(&editor, EDITOR_TEXT("-x\r\ny\r-")) &&
+         editor_equals(&editor, EDITOR_TEXT("a-x\ny\n-\nb"));
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("a\r\nb"), false);
+    editor.cursor = editor.anchor = 1U;
+    ok = ok && tedit_editor_paste(&editor, EDITOR_TEXT("|x\ny|")) &&
+         editor_equals(&editor, EDITOR_TEXT("a|x\r\ny|\r\nb"));
+    /* Bracketed paste delivers bytes one at a time; CRLF must still become a
+     * single document line ending. */
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("z\n"), false);
+    editor.cursor = editor.anchor = 0U;
+    for (index = 0U; ok && index < sizeof(pasted) - 1U; index++) {
+        ok = tedit_editor_paste_byte(&editor, (uint8_t)pasted[index]);
+    }
+    ok = ok && editor_equals(&editor, EDITOR_TEXT("one\ntwo\nthree\nz\n"));
+    tedit_editor_destroy(&editor);
+    if (!ok) return false;
+    /* HEX documents keep pasted bytes exactly. */
+    tedit_editor_init(&editor, TEDIT_EDITOR_HEX);
+    ok = tedit_document_set(&editor.document, (const uint8_t *)"\n", 1U);
+    editor.cursor = editor.anchor = 0U;
+    ok = ok && tedit_editor_paste(&editor, EDITOR_TEXT("\r\n")) &&
+         editor_equals(&editor, EDITOR_TEXT("\r\n\n"));
+    tedit_editor_destroy(&editor);
+    return ok;
+}
 
 bool test_editor(void) {
-    return test_text_editor() && test_hex_editor();
+    return test_text_editor() && test_hex_editor() && test_editor_paste_line_endings();
 }
