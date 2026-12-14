@@ -99,6 +99,38 @@ static void tedit_vt_reverse_index(TeditTerminalEmulator *emulator) {
     emulator->dirty = true;
 }
 
+/* Parameters reach INT_MAX, so cursor arithmetic is done in long long and clamped to both bounds. */
+static int tedit_vt_clamp(long long value, int low, int high) {
+    if (high < low) high = low;
+    if (value < (long long)low) return low;
+    if (value > (long long)high) return high;
+    return (int)value;
+}
+
+static void tedit_vt_set_cursor(TeditTerminalEmulator *emulator, long long x, long long y) {
+    int columns = emulator->columns > 0 ? emulator->columns : 1;
+    int rows = emulator->rows > 0 ? emulator->rows : 1;
+    emulator->cursor_x = tedit_vt_clamp(x, 0, columns - 1);
+    emulator->cursor_y = tedit_vt_clamp(y, 0, rows - 1);
+}
+
+static void tedit_vt_clamp_saved_cursors(TeditTerminalEmulator *emulator) {
+    int columns = emulator->columns > 0 ? emulator->columns : 1;
+    int rows = emulator->rows > 0 ? emulator->rows : 1;
+    emulator->saved_cursor_x = tedit_vt_clamp(emulator->saved_cursor_x, 0, columns - 1);
+    emulator->saved_cursor_y = tedit_vt_clamp(emulator->saved_cursor_y, 0, rows - 1);
+    emulator->primary_cursor_x = tedit_vt_clamp(emulator->primary_cursor_x, 0, columns - 1);
+    emulator->primary_cursor_y = tedit_vt_clamp(emulator->primary_cursor_y, 0, rows - 1);
+}
+
+static int tedit_vt_top_limit(const TeditTerminalEmulator *emulator) {
+    return emulator->origin_mode ? emulator->scroll_top : 0;
+}
+
+static int tedit_vt_bottom_limit(const TeditTerminalEmulator *emulator) {
+    return emulator->origin_mode ? emulator->scroll_bottom : emulator->rows - 1;
+}
+
 static void tedit_vt_cursor_home(TeditTerminalEmulator *emulator) {
     emulator->cursor_x = 0;
     emulator->cursor_y = emulator->origin_mode ? emulator->scroll_top : 0;
@@ -248,8 +280,7 @@ static void tedit_vt_set_mode(TeditTerminalEmulator *emulator, bool enabled) {
                     emulator->cells = emulator->primary_cells;
                     emulator->alternate_screen = false;
                     if (mode == 1049U) {
-                        emulator->cursor_x = emulator->primary_cursor_x;
-                        emulator->cursor_y = emulator->primary_cursor_y;
+                        tedit_vt_set_cursor(emulator, emulator->primary_cursor_x, emulator->primary_cursor_y);
                     }
                     emulator->pending_wrap = false;
                 }
@@ -260,26 +291,30 @@ static void tedit_vt_set_mode(TeditTerminalEmulator *emulator, bool enabled) {
 
 static void tedit_vt_csi(TeditTerminalEmulator *emulator, uint8_t final) {
     unsigned count = tedit_vt_param(emulator, 0U, 1U);
+    long long x, y;
     int row, column;
     if (emulator == NULL) return;
+    x = emulator->cursor_x; y = emulator->cursor_y;
     switch (final) {
-    case 'A': emulator->cursor_y -= (int)count; if (emulator->cursor_y < (emulator->origin_mode ? emulator->scroll_top : 0)) emulator->cursor_y = emulator->origin_mode ? emulator->scroll_top : 0; break;
-    case 'B': emulator->cursor_y += (int)count; if (emulator->cursor_y > (emulator->origin_mode ? emulator->scroll_bottom : emulator->rows - 1)) emulator->cursor_y = emulator->origin_mode ? emulator->scroll_bottom : emulator->rows - 1; break;
-    case 'C': emulator->cursor_x += (int)count; if (emulator->cursor_x >= emulator->columns) emulator->cursor_x = emulator->columns - 1; break;
-    case 'D': emulator->cursor_x -= (int)count; if (emulator->cursor_x < 0) emulator->cursor_x = 0; break;
-    case 'E': emulator->cursor_y += (int)count; if (emulator->cursor_y >= emulator->rows) emulator->cursor_y = emulator->rows - 1; emulator->cursor_x = 0; break;
-    case 'F': emulator->cursor_y -= (int)count; if (emulator->cursor_y < 0) emulator->cursor_y = 0; emulator->cursor_x = 0; break;
-    case 'G': emulator->cursor_x = (int)count - 1; if (emulator->cursor_x >= emulator->columns) emulator->cursor_x = emulator->columns - 1; break;
+    case 'A':
+        emulator->cursor_y = tedit_vt_clamp(y - (long long)count, tedit_vt_top_limit(emulator), emulator->rows - 1);
+        break;
+    case 'B':
+        emulator->cursor_y = tedit_vt_clamp(y + (long long)count, 0, tedit_vt_bottom_limit(emulator));
+        break;
+    case 'C': tedit_vt_set_cursor(emulator, x + (long long)count, y); break;
+    case 'D': tedit_vt_set_cursor(emulator, x - (long long)count, y); break;
+    case 'E': tedit_vt_set_cursor(emulator, 0, y + (long long)count); break;
+    case 'F': tedit_vt_set_cursor(emulator, 0, y - (long long)count); break;
+    case 'G': tedit_vt_set_cursor(emulator, (long long)count - 1, y); break;
     case 'H': case 'f':
-        row = (int)tedit_vt_param(emulator, 0U, 1U) - 1;
-        column = (int)tedit_vt_param(emulator, 1U, 1U) - 1;
-        if (emulator->origin_mode) row += emulator->scroll_top;
-        if (row < 0) row = 0;
-        if (row >= emulator->rows) row = emulator->rows - 1;
-        if (column < 0) column = 0;
-        if (column >= emulator->columns) column = emulator->columns - 1;
-        emulator->cursor_y = row; emulator->cursor_x = column; break;
-    case 'd': emulator->cursor_y = (int)count - 1; if (emulator->cursor_y >= emulator->rows) emulator->cursor_y = emulator->rows - 1; break;
+        y = (long long)tedit_vt_param(emulator, 0U, 1U) - 1;
+        x = (long long)tedit_vt_param(emulator, 1U, 1U) - 1;
+        if (emulator->origin_mode) {
+            y = tedit_vt_clamp(y + emulator->scroll_top, emulator->scroll_top, emulator->scroll_bottom);
+        }
+        tedit_vt_set_cursor(emulator, x, y); break;
+    case 'd': tedit_vt_set_cursor(emulator, x, (long long)count - 1); break;
     case 'J':
         if (tedit_vt_param_zero(emulator, 0U) == 0U) tedit_vt_fill(emulator, emulator->cursor_x, emulator->cursor_y, emulator->columns, emulator->cursor_y + 1), tedit_vt_fill(emulator, 0, emulator->cursor_y + 1, emulator->columns, emulator->rows);
         else if (tedit_vt_param_zero(emulator, 0U) == 1U) tedit_vt_fill(emulator, 0, 0, emulator->columns, emulator->cursor_y), tedit_vt_fill(emulator, 0, emulator->cursor_y, emulator->cursor_x + 1, emulator->cursor_y + 1);
@@ -290,7 +325,9 @@ static void tedit_vt_csi(TeditTerminalEmulator *emulator, uint8_t final) {
         else if (tedit_vt_param_zero(emulator, 0U) == 1U) tedit_vt_fill(emulator, 0, emulator->cursor_y, emulator->cursor_x + 1, emulator->cursor_y + 1);
         else tedit_vt_fill(emulator, 0, emulator->cursor_y, emulator->columns, emulator->cursor_y + 1);
         break;
-    case 'X': tedit_vt_fill(emulator, emulator->cursor_x, emulator->cursor_y, emulator->cursor_x + (int)count > emulator->columns ? emulator->columns : emulator->cursor_x + (int)count, emulator->cursor_y + 1); break;
+    case 'X':
+        column = tedit_vt_clamp(x + (long long)count, emulator->cursor_x, emulator->columns);
+        tedit_vt_fill(emulator, emulator->cursor_x, emulator->cursor_y, column, emulator->cursor_y + 1); break;
     case '@': tedit_vt_insert_cells(emulator, count); break;
     case 'P': tedit_vt_delete_cells(emulator, count); break;
     case 'L': tedit_vt_insert_lines(emulator, count); break;
@@ -304,7 +341,7 @@ static void tedit_vt_csi(TeditTerminalEmulator *emulator, uint8_t final) {
         if (row >= 0 && column >= row && column < emulator->rows) { emulator->scroll_top = row; emulator->scroll_bottom = column; tedit_vt_cursor_home(emulator); }
         break;
     case 's': emulator->saved_cursor_x = emulator->cursor_x; emulator->saved_cursor_y = emulator->cursor_y; break;
-    case 'u': emulator->cursor_x = emulator->saved_cursor_x; emulator->cursor_y = emulator->saved_cursor_y; break;
+    case 'u': tedit_vt_set_cursor(emulator, emulator->saved_cursor_x, emulator->saved_cursor_y); break;
     case 'h': tedit_vt_set_mode(emulator, true); break;
     case 'l': tedit_vt_set_mode(emulator, false); break;
     default: break;
@@ -317,6 +354,7 @@ static void tedit_vt_put(TeditTerminalEmulator *emulator, uint32_t glyph) {
     TeditVtCell cell;
     if (emulator == NULL || emulator->columns <= 0 || emulator->rows <= 0) return;
     if (emulator->pending_wrap) { emulator->cursor_x = 0; tedit_vt_line_feed(emulator); }
+    tedit_vt_set_cursor(emulator, emulator->cursor_x, emulator->cursor_y);
     if (emulator->insert_mode) tedit_vt_insert_cells(emulator, 1U);
     cell = tedit_vt_blank_cell(emulator); cell.glyph = glyph;
     emulator->cells[tedit_vt_index(emulator, emulator->cursor_x, emulator->cursor_y)] = cell;
@@ -345,7 +383,7 @@ static void tedit_vt_escape(TeditTerminalEmulator *emulator, uint8_t byte) {
     case 'E': tedit_vt_line_feed(emulator); emulator->cursor_x = 0; break;
     case 'M': tedit_vt_reverse_index(emulator); break;
     case '7': emulator->saved_cursor_x = emulator->cursor_x; emulator->saved_cursor_y = emulator->cursor_y; break;
-    case '8': emulator->cursor_x = emulator->saved_cursor_x; emulator->cursor_y = emulator->saved_cursor_y; break;
+    case '8': tedit_vt_set_cursor(emulator, emulator->saved_cursor_x, emulator->saved_cursor_y); break;
     case '=': emulator->application_keypad = true; break;
     case '>': emulator->application_keypad = false; break;
     case 'c': tedit_terminal_emulator_reset(emulator); break;
@@ -432,8 +470,8 @@ bool tedit_terminal_emulator_resize(TeditTerminalEmulator *emulator, int columns
         }
     }
     free(old_primary); free(old_alternate);
-    if (emulator->cursor_x >= columns) emulator->cursor_x = columns - 1;
-    if (emulator->cursor_y >= rows) emulator->cursor_y = rows - 1;
+    tedit_vt_set_cursor(emulator, emulator->cursor_x, emulator->cursor_y);
+    tedit_vt_clamp_saved_cursors(emulator);
     emulator->dirty = true;
     return true;
 }

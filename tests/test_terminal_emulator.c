@@ -51,6 +51,87 @@ cleanup:
     return ok;
 }
 
+static void feed_text(TeditTerminalEmulator *emulator, const char *text) {
+    tedit_terminal_emulator_feed(emulator, (const uint8_t *)text, strlen(text));
+}
+
+static bool cursor_at(const TeditTerminalEmulator *emulator, int x, int y) {
+    return emulator->cursor_x == x && emulator->cursor_y == y;
+}
+
+/* Huge CSI parameters must clamp to the grid instead of overflowing the cursor arithmetic. */
+static bool test_cursor_bounds(void) {
+    static const char *const huge_moves[] = {
+        "\033[2147483647A", "\033[2147483647B", "\033[2147483647C", "\033[2147483647D",
+        "\033[2147483647E", "\033[2147483647F", "\033[2147483647G", "\033[2147483647d",
+        "\033[2147483647;2147483647H", "\033[99999999999999999999;99999999999999999999f",
+        "\033[2147483647X", "\033[2147483647@", "\033[2147483647P", "\033[2147483647L",
+        "\033[2147483647M", "\033[2147483647S", "\033[2147483647T", "\033[2147483647b",
+        "\033[2147483647;2147483647r", "\033[2147483647J", "\033[2147483647K"
+    };
+    TeditTerminalEmulator emulator;
+    size_t index;
+    bool ok = false;
+    if (!tedit_terminal_emulator_init(&emulator, 80, 24)) return false;
+    feed_text(&emulator, "\033[5;5H\033[2147483647B");
+    if (!cursor_at(&emulator, 4, 23)) goto cleanup;
+    feed_text(&emulator, "X");
+    if (!cell_is(&emulator, 4, 23, 'X')) goto cleanup;
+    feed_text(&emulator, "\033[5;5H\033[2147483647C");
+    if (!cursor_at(&emulator, 79, 4)) goto cleanup;
+    feed_text(&emulator, "\033[5;5H\033[2147483647A");
+    if (!cursor_at(&emulator, 4, 0)) goto cleanup;
+    feed_text(&emulator, "\033[5;5H\033[2147483647D\033[2147483647F");
+    if (!cursor_at(&emulator, 0, 0)) goto cleanup;
+    feed_text(&emulator, "\033[5;20r\033[?6h\033[2147483647;1H");
+    if (!cursor_at(&emulator, 0, 19)) goto cleanup;
+    feed_text(&emulator, "\033[2147483647A");
+    if (!cursor_at(&emulator, 0, 4)) goto cleanup;
+    feed_text(&emulator, "\033[?6l\033[r");
+    for (index = 0U; index < sizeof(huge_moves) / sizeof(huge_moves[0]); index++) {
+        feed_text(&emulator, "\033[12;40H");
+        feed_text(&emulator, huge_moves[index]);
+        if (emulator.cursor_x < 0 || emulator.cursor_x >= 80 || emulator.cursor_y < 0 ||
+            emulator.cursor_y >= 24 || emulator.scroll_top < 0 || emulator.scroll_bottom >= 24 ||
+            emulator.scroll_top > emulator.scroll_bottom) goto cleanup;
+        feed_text(&emulator, "Z");
+    }
+    ok = true;
+cleanup:
+    tedit_terminal_emulator_destroy(&emulator);
+    return ok;
+}
+
+/* Saved cursors from a larger grid must be clamped on resize and on every restore. */
+static bool test_saved_cursor_resize(void) {
+    TeditTerminalEmulator emulator;
+    bool ok = false;
+    if (!tedit_terminal_emulator_init(&emulator, 80, 24)) return false;
+    feed_text(&emulator, "\033[24;80H\0337\033[s");
+    if (!tedit_terminal_emulator_resize(&emulator, 40, 10)) goto cleanup;
+    feed_text(&emulator, "\0338");
+    if (!cursor_at(&emulator, 39, 9)) goto cleanup;
+    feed_text(&emulator, "A\033[1;1H\033[u");
+    if (!cursor_at(&emulator, 39, 9)) goto cleanup;
+    feed_text(&emulator, "B");
+    if (!tedit_terminal_emulator_resize(&emulator, 80, 24)) goto cleanup;
+    feed_text(&emulator, "\033[24;80H\033[?1049h");
+    if (!tedit_terminal_emulator_resize(&emulator, 40, 10)) goto cleanup;
+    feed_text(&emulator, "\033[?1049l");
+    if (emulator.alternate_screen || !cursor_at(&emulator, 39, 9)) goto cleanup;
+    feed_text(&emulator, "Z");
+    if (!cell_is(&emulator, 39, 9, 'Z')) goto cleanup;
+    /* A grown-then-shrunk scroll region must not exceed the new grid either. */
+    if (!tedit_terminal_emulator_resize(&emulator, 80, 24)) goto cleanup;
+    feed_text(&emulator, "\033[2;24r");
+    if (!tedit_terminal_emulator_resize(&emulator, 40, 10) || emulator.scroll_bottom != 9) goto cleanup;
+    feed_text(&emulator, "\033[10;1H\n\n\033[1L\033[1M");
+    ok = true;
+cleanup:
+    tedit_terminal_emulator_destroy(&emulator);
+    return ok;
+}
+
 bool test_terminal_emulator(void) {
     TeditTerminalEmulator emulator;
     static const uint8_t cursor_and_style[] = "abc\033[2D\033[31;48;5;42mZ";
@@ -89,5 +170,5 @@ bool test_terminal_emulator(void) {
         tedit_terminal_emulator_destroy(&emulator); return false;
     }
     tedit_terminal_emulator_destroy(&emulator);
-    return test_scrollback();
+    return test_scrollback() && test_cursor_bounds() && test_saved_cursor_resize();
 }
