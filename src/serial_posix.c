@@ -69,7 +69,7 @@ static bool tedit_serial_baud_valid(unsigned baud) {
 void tedit_serial_config_default(TeditSerialConfig *config) {
     if (config == NULL) return;
     config->baud_rate = 115200U; config->data_bits = 8U; config->stop_bits = 1U;
-    config->parity = TEDIT_PARITY_NONE; config->flow_control = TEDIT_FLOW_NONE; config->dtr = false; config->rts = false;
+    config->parity = TEDIT_PARITY_NONE; config->flow_control = TEDIT_FLOW_NONE; config->dtr = true; config->rts = true;
 }
 
 bool tedit_serial_config_valid(const TeditSerialConfig *config) {
@@ -134,28 +134,27 @@ static bool tedit_serial_apply(int fd, const TeditSerialConfig *config) {
 #endif
 }
 
-/* Ports without modem-control lines (pseudo-terminals, some adapters) have
- * nothing to deassert, so only an explicit request to assert is an error. */
-static bool tedit_serial_modem_lines_absent(const TeditSerialConfig *config) {
-    return !config->dtr && !config->rts &&
-           (errno == ENOTTY || errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP);
+/* Devices without modem-control lines (pseudo-terminals, some adapters) reject
+ * the ioctls; the DTR/RTS setting has no effect there, so that is not an error. */
+static bool tedit_serial_modem_lines_absent(void) {
+    return errno == ENOTTY || errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP;
 }
 
 /* Always applied: Linux asserts DTR/RTS on open(), so the configured
- * (default: deasserted) state must be written explicitly every time. */
+ * (default: asserted) state must be written explicitly every time. */
 static bool tedit_serial_apply_modem_lines(int fd, const TeditSerialConfig *config) {
 #if defined(TIOCMGET) && defined(TIOCMSET) && defined(TIOCM_DTR) && defined(TIOCM_RTS)
     int modem_bits;
-    if (ioctl(fd, TIOCMGET, &modem_bits) != 0) return tedit_serial_modem_lines_absent(config);
+    if (ioctl(fd, TIOCMGET, &modem_bits) != 0) return tedit_serial_modem_lines_absent();
     if (config->dtr) modem_bits |= TIOCM_DTR;
     else modem_bits &= ~TIOCM_DTR;
     if (config->rts) modem_bits |= TIOCM_RTS;
     else modem_bits &= ~TIOCM_RTS;
-    return ioctl(fd, TIOCMSET, &modem_bits) == 0 || tedit_serial_modem_lines_absent(config);
+    return ioctl(fd, TIOCMSET, &modem_bits) == 0 || tedit_serial_modem_lines_absent();
 #else
     (void)fd;
     errno = ENOTSUP;
-    return tedit_serial_modem_lines_absent(config);
+    return tedit_serial_modem_lines_absent();
 #endif
 }
 

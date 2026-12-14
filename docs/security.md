@@ -54,7 +54,7 @@ symlink or FIFO planted under the log name is refused without blocking; the
 result must be a regular file owned by the user, and new logs are `0600`.
 HEX text records are split into 512-byte lines so no received bytes are lost.
 
-The configured DTR/RTS state (default: deasserted) is applied on every open
+The configured DTR/RTS state (default: asserted) is applied on every open
 and reconfigure, because Linux asserts both lines on `open()`. Command-line
 operands are classified without opening devices (`S_ISCHR` plus the resolved
 `tty*`/`cu.*`/`rfcomm*`/`/dev/pts/` name), so classification cannot pulse

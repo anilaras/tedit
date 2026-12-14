@@ -35,7 +35,8 @@ static bool tedit_windows_serial_error(char *error, size_t capacity, const char 
 void tedit_serial_config_default(TeditSerialConfig *config) {
     if (config == NULL) return;
     *config = (TeditSerialConfig){ .baud_rate = 115200U, .data_bits = 8U, .stop_bits = 1U,
-                                    .parity = TEDIT_PARITY_NONE, .flow_control = TEDIT_FLOW_NONE };
+                                    .parity = TEDIT_PARITY_NONE, .flow_control = TEDIT_FLOW_NONE,
+                                    .dtr = true, .rts = true };
 }
 bool tedit_serial_config_valid(const TeditSerialConfig *config) {
     return config != NULL && config->baud_rate > 0U && config->baud_rate <= 4000000U &&

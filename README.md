@@ -140,7 +140,7 @@ Open a serial connection:
 
 ```sh
 tedit --device /dev/ttyUSB0 --baud 115200 --data-bits 8 \
-  --stop-bits 1 --parity none --flow none --dtr off --rts off
+  --stop-bits 1 --parity none --flow none --dtr on --rts on
 ```
 
 Open several files and direct text:
