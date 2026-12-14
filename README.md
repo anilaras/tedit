@@ -29,8 +29,16 @@ and its own cell renderer on POSIX; Windows uses native console and COM APIs.
   text-editor tab in Editor Settings
 - Binary editing with offset, HEX and ASCII columns, nibble/ASCII editing,
   insert/overwrite/delete, raw selection, search, and go-to-offset
-- Atomic save with mode preservation, file-change detection, symlink target
-  preservation, `fsync()`, rename, and directory `fsync()`
+- Atomic save with owner, group and mode preservation, file-change detection,
+  symlink target preservation, `fsync()`, rename, and directory `fsync()`; files
+  with several hard links or in a directory you cannot write are saved in place
+  after a safety copy is written
+- Recovery copies of unsaved buffers when TEDIT is ended by a signal, a closed
+  terminal or an I/O failure, written to `~/.local/state/tedit/recovery`
+  (`$XDG_STATE_HOME/tedit/recovery`); such exits print the copies' paths and
+  return status 1. Suspending with `SIGTSTP` restores the terminal, and TEDIT
+  redraws when resumed
+- A bracketed paste is inserted without auto-indent and undone in one step
 - UTF-8, UTF-8 BOM, UTF-16 LE/BE, original line-ending preservation, and
   optional `iconv` legacy encodings
 - Built-in C, C++, Python, and Markdown syntax highlighting; C/C++/Python lint checks
