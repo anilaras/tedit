@@ -153,6 +153,8 @@ static void tedit_vt_csi_reset(TeditTerminalEmulator *emulator) {
     size_t index;
     emulator->param_count = 1U;
     emulator->private_mode = false;
+    emulator->csi_intermediate = false;
+    emulator->csi_ignore = false;
     for (index = 0U; index < TEDIT_VT_MAX_PARAMS; index++) emulator->params[index] = -1;
 }
 
@@ -294,6 +296,8 @@ static void tedit_vt_csi(TeditTerminalEmulator *emulator, uint8_t final) {
     long long x, y;
     int row, column;
     if (emulator == NULL) return;
+    /* Only DECSET/DECRST and the selective-erase forms of ED/EL have a '?' meaning handled here. */
+    if (emulator->private_mode && final != 'h' && final != 'l' && final != 'J' && final != 'K') return;
     x = emulator->cursor_x; y = emulator->cursor_y;
     switch (final) {
     case 'A':
@@ -390,6 +394,58 @@ static void tedit_vt_escape(TeditTerminalEmulator *emulator, uint8_t byte) {
     default: break;
     }
     emulator->parser_state = TEDIT_VT_GROUND;
+}
+
+/* ESC state: CAN/SUB abort, ESC restarts, C0 controls execute, intermediates start a designation. */
+static void tedit_vt_escape_byte(TeditTerminalEmulator *emulator, uint8_t byte) {
+    if (byte == 0x18U || byte == 0x1aU) emulator->parser_state = TEDIT_VT_GROUND;
+    else if (byte == 0x1bU) emulator->parser_state = TEDIT_VT_ESCAPE;
+    else if (byte < 0x20U) tedit_vt_control(emulator, byte);
+    else if (byte <= 0x2fU) emulator->parser_state = TEDIT_VT_ESCAPE_INTERMEDIATE;
+    else tedit_vt_escape(emulator, byte);
+}
+
+/* Character-set designations and other ESC-intermediate sequences are consumed and ignored. */
+static void tedit_vt_escape_intermediate_byte(TeditTerminalEmulator *emulator, uint8_t byte) {
+    if (byte == 0x1bU) emulator->parser_state = TEDIT_VT_ESCAPE;
+    else if (byte == 0x18U || byte == 0x1aU) emulator->parser_state = TEDIT_VT_GROUND;
+    else if (byte < 0x20U) tedit_vt_control(emulator, byte);
+    else if (byte >= 0x30U && byte != 0x7fU) emulator->parser_state = TEDIT_VT_GROUND;
+}
+
+static void tedit_vt_csi_byte(TeditTerminalEmulator *emulator, uint8_t byte) {
+    if (byte == 0x18U || byte == 0x1aU) { emulator->parser_state = TEDIT_VT_GROUND; return; }
+    if (byte == 0x1bU) { emulator->parser_state = TEDIT_VT_ESCAPE; return; }
+    if (byte < 0x20U) { tedit_vt_control(emulator, byte); return; }
+    if (byte >= 0x40U && byte <= 0x7eU) {
+        emulator->parser_state = TEDIT_VT_GROUND;
+        if (!emulator->csi_ignore && !emulator->csi_intermediate) tedit_vt_csi(emulator, byte);
+        return;
+    }
+    if (byte <= 0x2fU) { emulator->csi_intermediate = true; return; }
+    if (byte == 0x7fU) return;
+    if (byte > 0x7fU) { emulator->parser_state = TEDIT_VT_GROUND; return; }
+    /* Parameter bytes 0x30-0x3f after an intermediate make the sequence malformed. */
+    if (emulator->csi_intermediate) { emulator->csi_ignore = true; return; }
+    if (byte >= 0x3cU) {
+        bool leading = emulator->param_count == 1U && emulator->params[0] < 0 && !emulator->private_mode;
+        if (leading && byte == '?') emulator->private_mode = true;
+        else emulator->csi_ignore = true; /* <, =, > private markers and misplaced markers. */
+        return;
+    }
+    if (byte >= '0' && byte <= '9') {
+        int previous = emulator->params[emulator->param_count - 1U];
+        if (previous < 0) previous = 0;
+        if (previous <= (INT_MAX - (int)(byte - '0')) / 10) {
+            emulator->params[emulator->param_count - 1U] = previous * 10 + (int)(byte - '0');
+        }
+        return;
+    }
+    if (byte == ';') {
+        if (emulator->param_count < TEDIT_VT_MAX_PARAMS) emulator->params[emulator->param_count++] = -1;
+        return;
+    }
+    emulator->csi_ignore = true; /* ':' sub-parameters are not supported. */
 }
 
 static void tedit_vt_utf8(TeditTerminalEmulator *emulator, uint8_t byte) {
@@ -535,32 +591,23 @@ void tedit_terminal_emulator_feed(TeditTerminalEmulator *emulator, const uint8_t
     for (index = 0U; index < length; index++) {
         uint8_t byte = data[index];
         if (emulator->parser_state == TEDIT_VT_STRING) {
-            if (byte == '\a') emulator->parser_state = TEDIT_VT_GROUND;
+            if (byte == '\a' || byte == 0x18U || byte == 0x1aU) emulator->parser_state = TEDIT_VT_GROUND;
             else if (byte == 0x1bU) emulator->parser_state = TEDIT_VT_STRING_ESCAPE;
             continue;
         }
         if (emulator->parser_state == TEDIT_VT_STRING_ESCAPE) {
-            emulator->parser_state = byte == '\\' ? TEDIT_VT_GROUND : TEDIT_VT_STRING;
+            /* ESC \ is ST; any other ESC ends the string and starts a new escape sequence. */
+            emulator->parser_state = TEDIT_VT_ESCAPE;
+            if (byte == '\\') emulator->parser_state = TEDIT_VT_GROUND;
+            else tedit_vt_escape_byte(emulator, byte);
             continue;
         }
-        if (emulator->parser_state == TEDIT_VT_ESCAPE) { tedit_vt_escape(emulator, byte); continue; }
-        if (emulator->parser_state == TEDIT_VT_CSI) {
-            if (byte == '?' && emulator->param_count == 1U && emulator->params[0] < 0) { emulator->private_mode = true; continue; }
-            if (byte >= '0' && byte <= '9') {
-                int previous = emulator->params[emulator->param_count - 1U];
-                if (previous < 0) previous = 0;
-                if (previous <= (INT_MAX - (int)(byte - '0')) / 10) emulator->params[emulator->param_count - 1U] = previous * 10 + (int)(byte - '0');
-                continue;
-            }
-            if (byte == ';') {
-                if (emulator->param_count < TEDIT_VT_MAX_PARAMS) emulator->params[emulator->param_count++] = -1;
-                continue;
-            }
-            if (byte >= 0x40U && byte <= 0x7eU) { tedit_vt_csi(emulator, byte); emulator->parser_state = TEDIT_VT_GROUND; }
-            else if (byte < 0x20U) tedit_vt_control(emulator, byte);
-            else if (byte > 0x3fU) emulator->parser_state = TEDIT_VT_GROUND;
+        if (emulator->parser_state == TEDIT_VT_ESCAPE) { tedit_vt_escape_byte(emulator, byte); continue; }
+        if (emulator->parser_state == TEDIT_VT_ESCAPE_INTERMEDIATE) {
+            tedit_vt_escape_intermediate_byte(emulator, byte);
             continue;
         }
+        if (emulator->parser_state == TEDIT_VT_CSI) { tedit_vt_csi_byte(emulator, byte); continue; }
         if (byte == 0x1bU) { emulator->utf8_remaining = 0U; emulator->parser_state = TEDIT_VT_ESCAPE; continue; }
         if (emulator->utf8_remaining == 0U && byte == 0x9bU) { tedit_vt_csi_reset(emulator); emulator->parser_state = TEDIT_VT_CSI; continue; }
         if (emulator->utf8_remaining == 0U && (byte == 0x9dU || byte == 0x90U || byte == 0x98U || byte == 0x9eU || byte == 0x9fU)) { emulator->parser_state = TEDIT_VT_STRING; continue; }

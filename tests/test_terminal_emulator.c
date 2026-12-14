@@ -132,6 +132,46 @@ cleanup:
     return ok;
 }
 
+/* Escape-sequence parser recovery: CAN/SUB, ESC restarts, string termination, private markers. */
+static bool test_parser_recovery(void) {
+    TeditTerminalEmulator emulator;
+    bool ok = false;
+    if (!tedit_terminal_emulator_init(&emulator, 20, 5)) return false;
+    /* An unterminated OSC ended by a new escape must not swallow later output. */
+    feed_text(&emulator, "abc\033]0;title\033[2J\033[1;1Hok");
+    if (!cell_is(&emulator, 0, 0, 'o') || !cell_is(&emulator, 1, 0, 'k') ||
+        !cell_is(&emulator, 2, 0, ' ')) goto cleanup;
+    feed_text(&emulator, "\033P1$r\033\\DC");
+    if (!cell_is(&emulator, 2, 0, 'D') || !cell_is(&emulator, 3, 0, 'C')) goto cleanup;
+    feed_text(&emulator, "\033]0;x\x18" "E");
+    if (!cell_is(&emulator, 4, 0, 'E')) goto cleanup;
+    /* CAN and SUB abort a CSI sequence; ESC inside CSI starts a new sequence. */
+    feed_text(&emulator, "\033[2;3\x18" "H");
+    if (!cell_is(&emulator, 5, 0, 'H')) goto cleanup;
+    feed_text(&emulator, "\033[5\x1a" "J");
+    if (!cell_is(&emulator, 6, 0, 'J')) goto cleanup;
+    feed_text(&emulator, "\033[12\033[3;1HW");
+    if (!cell_is(&emulator, 0, 2, 'W')) goto cleanup;
+    /* Private markers other than '?' and intermediate bytes must not run the plain sequence. */
+    feed_text(&emulator, "\033[>4h\033[=1h\033[<4h\033[4$h");
+    if (emulator.insert_mode) goto cleanup;
+    feed_text(&emulator, "\033[>0m\033[>1;2m");
+    if (emulator.attributes != TEDIT_VT_ATTR_NONE) goto cleanup;
+    feed_text(&emulator, "\033[?5;5r\033[?1;1H\033[0 @");
+    if (emulator.scroll_top != 0 || emulator.scroll_bottom != 4 || !cell_is(&emulator, 0, 2, 'W')) goto cleanup;
+    feed_text(&emulator, "\033[4h");
+    if (!emulator.insert_mode) goto cleanup;
+    feed_text(&emulator, "\033[4l\033[1;3?H\033[1:2H");
+    if (!cursor_at(&emulator, 1, 2)) goto cleanup;
+    /* Character-set designations are consumed completely. */
+    feed_text(&emulator, "\033(B\033)0\033#8Y");
+    if (!cell_is(&emulator, 1, 2, 'Y') || !cell_is(&emulator, 2, 2, ' ')) goto cleanup;
+    ok = true;
+cleanup:
+    tedit_terminal_emulator_destroy(&emulator);
+    return ok;
+}
+
 bool test_terminal_emulator(void) {
     TeditTerminalEmulator emulator;
     static const uint8_t cursor_and_style[] = "abc\033[2D\033[31;48;5;42mZ";
@@ -170,5 +210,6 @@ bool test_terminal_emulator(void) {
         tedit_terminal_emulator_destroy(&emulator); return false;
     }
     tedit_terminal_emulator_destroy(&emulator);
-    return test_scrollback() && test_cursor_bounds() && test_saved_cursor_resize();
+    return test_scrollback() && test_cursor_bounds() && test_saved_cursor_resize() &&
+           test_parser_recovery();
 }
