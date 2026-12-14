@@ -79,7 +79,13 @@ void tedit_serial_close(TeditSerial *serial) {
     serial->platform = NULL; serial->fd = -1; serial->path[0] = '\0';
 }
 void tedit_serial_destroy(TeditSerial *serial) {
+    TeditWindowsSerial *port = serial != NULL ? serial->platform : NULL;
     if (serial == NULL) return;
+    /* Discard queued output so quitting never waits on a transmit held back by flow control
+     * (POSIX uses tcflush(TCOFLUSH)). */
+    if (port != NULL && port->handle != INVALID_HANDLE_VALUE) {
+        (void)PurgeComm(port->handle, PURGE_TXABORT | PURGE_TXCLEAR);
+    }
     tedit_serial_close(serial);
     tedit_buffer_destroy(&serial->rx); tedit_buffer_destroy(&serial->tx);
 }

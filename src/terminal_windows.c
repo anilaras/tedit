@@ -7,8 +7,9 @@
 #include <stdio.h>
 #include <string.h>
 
-/* Bits returned by tedit_terminal_take_signals(), shared with the POSIX terminal:
- * 1 = resize, 2 = terminate (write recovery copies, then exit), 4 = interactive quit request. */
+/* Bits returned by tedit_terminal_take_signals(); literal values of TEDIT_TERMINAL_SIGNAL_RESIZE (1),
+ * TEDIT_TERMINAL_SIGNAL_TERMINATE (2: write recovery copies, then exit) and
+ * TEDIT_TERMINAL_SIGNAL_QUIT_REQUEST (4: same path as Ctrl+Q) from tedit/terminal.h. */
 enum { TEDIT_WINDOWS_RESIZE = 1, TEDIT_WINDOWS_TERMINATE = 2, TEDIT_WINDOWS_QUIT = 4 };
 enum { TEDIT_WINDOWS_RECORD_BATCH = 256, TEDIT_WINDOWS_RECORD_BYTES = 64 };
 
