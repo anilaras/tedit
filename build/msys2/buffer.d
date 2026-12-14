@@ -1,0 +1,2 @@
+build/msys2/buffer.o: src/buffer.c include/tuicon/buffer.h
+include/tuicon/buffer.h:
