@@ -44,11 +44,24 @@ typedef struct TeditInputDecoder {
     size_t event_length;
     bool in_paste;
     bool escape_pending;
+    bool sequence_overflow;
+    uint64_t pending_since_ms;
 } TeditInputDecoder;
 
 void tedit_input_init(TeditInputDecoder *decoder);
-void tedit_input_feed(TeditInputDecoder *decoder, const uint8_t *data, size_t length);
+/*
+ * Decodes up to length bytes and returns how many were consumed. Input is
+ * never dropped: decoding stops early only when the event queue could not
+ * hold the result, and the caller must feed the remaining bytes again after
+ * draining events with tedit_input_next().
+ */
+size_t tedit_input_feed(TeditInputDecoder *decoder, const uint8_t *data, size_t length);
+/* Number of bytes that tedit_input_feed() is guaranteed to consume right now. */
+size_t tedit_input_room(const TeditInputDecoder *decoder);
 bool tedit_input_next(TeditInputDecoder *decoder, TeditInputEvent *event);
+/* Flushes a pending Esc or partial sequence immediately. */
 void tedit_input_timeout(TeditInputDecoder *decoder);
+/* Flushes a pending Esc or partial sequence once no byte extended it for timeout_ms. */
+void tedit_input_expire(TeditInputDecoder *decoder, unsigned timeout_ms);
 
 #endif

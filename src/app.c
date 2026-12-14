@@ -2602,9 +2602,18 @@ static int tedit_app_run_allocated(TeditApp *app_state,
         }
         if (result > 0 && (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) != 0) app.should_quit = true;
         if (result > 0 && (fds[0].revents & POLLIN) != 0) {
-            ssize_t read_count = tedit_terminal_read_input(&app.terminal, input, sizeof(input));
-            if (read_count > 0) tedit_input_feed(&app.input, input, (size_t)read_count);
-            else if (read_count < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+            /* Read only what the decoder can queue; unread bytes wait in the terminal for the next pass. */
+            size_t room = tedit_input_room(&app.input);
+            ssize_t read_count = 0;
+            if (room > sizeof(input)) room = sizeof(input);
+            if (room > 0U) read_count = tedit_terminal_read_input(&app.terminal, input, room);
+            if (read_count > 0) {
+                size_t fed = 0U;
+                while (fed < (size_t)read_count) {
+                    fed += tedit_input_feed(&app.input, input + fed, (size_t)read_count - fed);
+                    if (fed < (size_t)read_count) tedit_app_process_input(&app);
+                }
+            } else if (read_count < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
                 app.should_quit = true;
             }
         }
@@ -2639,10 +2648,13 @@ static int tedit_app_run_allocated(TeditApp *app_state,
         /*
          * Terminal emulators are allowed to deliver an escape sequence in
          * more than one read.  Only turn a pending ESC into a standalone
-         * Escape key after a real idle poll interval; flushing it after every
-         * serial event splits F-keys and cursor keys into unrelated bytes.
+         * Escape key after no terminal byte extended it for a poll interval;
+         * flushing it after every serial event splits F-keys and cursor keys
+         * into unrelated bytes, while waiting for an idle poll starves the
+         * flush whenever a serial tab is busy.
          */
         if (result == 0) tedit_input_timeout(&app.input);
+        else tedit_input_expire(&app.input, TEDIT_POLL_TIMEOUT_MS);
         tedit_app_process_input(&app);
     }
     for (size_t index = 0U; index < app.tab_count; index++) tedit_app_tab_destroy(&app.tabs[index]);
