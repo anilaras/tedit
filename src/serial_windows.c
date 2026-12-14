@@ -79,32 +79,51 @@ void tedit_serial_close(TeditSerial *serial) {
     serial->platform = NULL; serial->fd = -1; serial->path[0] = '\0';
 }
 void tedit_serial_destroy(TeditSerial *serial) {
+    TeditWindowsSerial *port = serial != NULL ? serial->platform : NULL;
     if (serial == NULL) return;
+    /* Discard queued output so quitting never waits on a transmit held back by flow control
+     * (POSIX uses tcflush(TCOFLUSH)). */
+    if (port != NULL && port->handle != INVALID_HANDLE_VALUE) {
+        (void)PurgeComm(port->handle, PURGE_TXABORT | PURGE_TXCLEAR);
+    }
     tedit_serial_close(serial);
     tedit_buffer_destroy(&serial->rx); tedit_buffer_destroy(&serial->tx);
+}
+void tedit_win_serial_dcb(const TeditSerialConfig *config, DCB *dcb) {
+    dcb->BaudRate = config->baud_rate;
+    dcb->ByteSize = (BYTE)config->data_bits;
+    dcb->StopBits = config->stop_bits == 2U ? TWOSTOPBITS : ONESTOPBIT;
+    dcb->Parity = config->parity == TEDIT_PARITY_EVEN ? EVENPARITY :
+                  config->parity == TEDIT_PARITY_ODD ? ODDPARITY : NOPARITY;
+    dcb->fBinary = TRUE;
+    dcb->fParity = config->parity != TEDIT_PARITY_NONE;
+    dcb->fOutxCtsFlow = config->flow_control == TEDIT_FLOW_HARDWARE;
+    dcb->fOutxDsrFlow = FALSE; dcb->fDsrSensitivity = FALSE;
+    /* The configured DTR/RTS levels are always applied; with RTS/CTS handshaking the driver owns RTS. */
+    dcb->fDtrControl = config->dtr ? DTR_CONTROL_ENABLE : DTR_CONTROL_DISABLE;
+    dcb->fRtsControl = config->flow_control == TEDIT_FLOW_HARDWARE ? RTS_CONTROL_HANDSHAKE :
+                       config->rts ? RTS_CONTROL_ENABLE : RTS_CONTROL_DISABLE;
+    dcb->fOutX = config->flow_control == TEDIT_FLOW_SOFTWARE;
+    dcb->fInX = config->flow_control == TEDIT_FLOW_SOFTWARE;
+    dcb->fTXContinueOnXoff = FALSE;
+    /* Bytes with parity or framing errors are delivered unchanged, as on POSIX without INPCK. */
+    dcb->fErrorChar = FALSE; dcb->fNull = FALSE; dcb->fAbortOnError = FALSE;
+    dcb->XonChar = 0x11; dcb->XoffChar = 0x13;
+    dcb->XonLim = 128U; dcb->XoffLim = 128U;
 }
 static bool tedit_windows_serial_apply(TeditWindowsSerial *port, const TeditSerialConfig *config) {
     DCB dcb = { .DCBlength = sizeof(DCB) };
     if (!GetCommState(port->handle, &dcb)) return false;
-    dcb.BaudRate = config->baud_rate;
-    dcb.ByteSize = (BYTE)config->data_bits;
-    dcb.StopBits = config->stop_bits == 2U ? TWOSTOPBITS : ONESTOPBIT;
-    dcb.Parity = config->parity == TEDIT_PARITY_EVEN ? EVENPARITY :
-                 config->parity == TEDIT_PARITY_ODD ? ODDPARITY : NOPARITY;
-    dcb.fBinary = TRUE;
-    dcb.fParity = config->parity != TEDIT_PARITY_NONE;
-    dcb.fOutxCtsFlow = config->flow_control == TEDIT_FLOW_HARDWARE;
-    dcb.fOutxDsrFlow = FALSE; dcb.fDsrSensitivity = FALSE;
-    dcb.fDtrControl = config->dtr ? DTR_CONTROL_ENABLE : DTR_CONTROL_DISABLE;
-    dcb.fRtsControl = config->flow_control == TEDIT_FLOW_HARDWARE ? RTS_CONTROL_HANDSHAKE :
-                      config->rts ? RTS_CONTROL_ENABLE : RTS_CONTROL_DISABLE;
-    dcb.fOutX = config->flow_control == TEDIT_FLOW_SOFTWARE;
-    dcb.fInX = config->flow_control == TEDIT_FLOW_SOFTWARE;
-    dcb.fTXContinueOnXoff = FALSE;
-    dcb.fErrorChar = FALSE; dcb.fNull = FALSE; dcb.fAbortOnError = FALSE;
-    dcb.XonChar = 0x11; dcb.XoffChar = 0x13;
-    dcb.XonLim = 128U; dcb.XoffLim = 128U;
-    return SetCommState(port->handle, &dcb) != 0;
+    tedit_win_serial_dcb(config, &dcb);
+    if (!SetCommState(port->handle, &dcb)) return false;
+    /* SetCommState already sets the lines on every open and reconfigure; drive them explicitly
+     * as well for drivers that act only on changes. Drivers without escape functions still
+     * received the DCB state, so a failure here is not an error. */
+    (void)EscapeCommFunction(port->handle, config->dtr ? SETDTR : CLRDTR);
+    if (config->flow_control != TEDIT_FLOW_HARDWARE) {
+        (void)EscapeCommFunction(port->handle, config->rts ? SETRTS : CLRRTS);
+    }
+    return true;
 }
 bool tedit_serial_open(TeditSerial *serial, const char *path, const TeditSerialConfig *config,
                         char *error, size_t capacity) {
@@ -176,13 +195,12 @@ bool tedit_serial_reconfigure(TeditSerial *serial, const TeditSerialConfig *conf
     serial->config = *config;
     return true;
 }
+/* Framing, parity, overrun and break conditions concern received bytes, not the device. As on
+ * POSIX the bytes are passed through and the port stays open; ClearCommError resets the
+ * conditions. Only a failing call (device removed, driver failure) disconnects the port. */
 static bool tedit_windows_comm_status(TeditWindowsSerial *port, COMSTAT *status) {
-    DWORD errors;
-    if (!ClearCommError(port->handle, &errors, status)) return false;
-    if ((errors & (CE_OVERRUN | CE_RXOVER | CE_FRAME | CE_RXPARITY)) != 0U) {
-        SetLastError(ERROR_IO_DEVICE); return false;
-    }
-    return true;
+    DWORD errors = 0U;
+    return ClearCommError(port->handle, &errors, status) != 0;
 }
 bool tedit_serial_read_available(TeditSerial *serial, TeditSerialReceiveCallback received, void *context,
                                   char *error, size_t capacity) {

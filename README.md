@@ -121,6 +121,14 @@ lint checks; optional external linters, native `.so` plugins and `iconv`
 legacy encodings remain POSIX build capabilities. Declarative syntax
 definitions and built-in highlighting work on both platforms.
 
+The console runs in VT input mode, so bracketed paste from Windows Terminal is
+inserted without auto-indent. Ctrl+C and Ctrl+Break ask to quit (with the
+unsaved-changes prompt); closing the console window writes recovery copies.
+Saving replaces files with `ReplaceFileW`, keeping ACLs, hidden/system
+attributes, creation time and alternate data streams; read-only files save
+like 0444 files on POSIX, and paths longer than 260 characters work. Serial
+line errors (framing, parity, overrun) no longer close the port.
+
 See [Windows build and verification](docs/windows.md) for details.
 
 ## Command-line use

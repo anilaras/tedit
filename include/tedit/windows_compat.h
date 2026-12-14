@@ -43,6 +43,16 @@ int tedit_win_closedir(TeditWinDirectory *directory);
 int tedit_win_clock_gettime(int clock_id, struct timespec *value);
 bool tedit_win_com_name(const char *path, unsigned *number);
 void tedit_win_errno(unsigned long code);
+/* As on POSIX, rename() replaces and unlink() removes a read-only (mode without 0200) file
+ * in a writable directory; rename() keeps the destination's DACL, hidden/system attributes,
+ * creation time and alternate data streams. Paths longer than MAX_PATH are accepted.
+ * access(W_OK) reports effective write access (attributes, ACLs, read-only volumes). */
+/* Maps a console control event to tedit_terminal_take_signals() bits (0 if unhandled). */
+int tedit_win_console_control_flags(unsigned long event);
+struct _DCB;
+struct TeditSerialConfig;
+/* Fills the line, flow-control and DTR/RTS fields of a DCB from a validated configuration. */
+void tedit_win_serial_dcb(const struct TeditSerialConfig *config, struct _DCB *dcb);
 #define O_CLOEXEC _O_NOINHERIT
 #define O_NOFOLLOW 0x10000000
 #define O_NONBLOCK 0x20000000

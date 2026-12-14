@@ -7,33 +7,55 @@
 #include <stdio.h>
 #include <string.h>
 
+/* Bits returned by tedit_terminal_take_signals(); literal values of TEDIT_TERMINAL_SIGNAL_RESIZE (1),
+ * TEDIT_TERMINAL_SIGNAL_TERMINATE (2: write recovery copies, then exit) and
+ * TEDIT_TERMINAL_SIGNAL_QUIT_REQUEST (4: same path as Ctrl+Q) from tedit/terminal.h. */
+enum { TEDIT_WINDOWS_RESIZE = 1, TEDIT_WINDOWS_TERMINATE = 2, TEDIT_WINDOWS_QUIT = 4 };
+enum { TEDIT_WINDOWS_RECORD_BATCH = 256, TEDIT_WINDOWS_RECORD_BYTES = 64 };
+
 static volatile LONG signal_flags;
 static HANDLE cleanup_event;
-static char repeated[64];
-static size_t repeated_length;
-static unsigned repeats;
+/* Input records already read from the console but not yet converted. */
+static INPUT_RECORD records[TEDIT_WINDOWS_RECORD_BATCH];
+static DWORD record_index, record_count;
+/* Bytes of the record being delivered; repeats counts further copies (key repeat, wheel notches). */
+static uint8_t pending[TEDIT_WINDOWS_RECORD_BYTES];
+static size_t pending_length, pending_offset;
+static unsigned pending_repeats;
 static wchar_t high_surrogate;
 static DWORD previous_buttons;
 static int wheel_remainder;
 
-static BOOL WINAPI tedit_windows_control(DWORD event) {
-    if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT || event == CTRL_CLOSE_EVENT ||
-        event == CTRL_LOGOFF_EVENT || event == CTRL_SHUTDOWN_EVENT) {
-        InterlockedOr(&signal_flags, 2L);
-        if (event != CTRL_C_EVENT && event != CTRL_BREAK_EVENT && cleanup_event != NULL) {
-            (void)WaitForSingleObject(cleanup_event, 3000U);
-        }
-        return TRUE;
+int tedit_win_console_control_flags(unsigned long event) {
+    switch (event) {
+    case CTRL_C_EVENT: case CTRL_BREAK_EVENT: return TEDIT_WINDOWS_QUIT;
+    case CTRL_CLOSE_EVENT: case CTRL_LOGOFF_EVENT: case CTRL_SHUTDOWN_EVENT: return TEDIT_WINDOWS_TERMINATE;
+    default: return 0;
     }
-    return FALSE;
+}
+static BOOL WINAPI tedit_windows_control(DWORD event) {
+    int flags = tedit_win_console_control_flags(event);
+    if (flags == 0) return FALSE;
+    InterlockedOr(&signal_flags, (LONG)flags);
+    /* Ctrl+C and Ctrl+Break only ask to quit; returning TRUE keeps the process alive so the
+     * normal unsaved-changes prompt runs. Close, logoff and shutdown end the process when
+     * this handler returns, so give the main thread time to write recovery copies first. */
+    if (flags == TEDIT_WINDOWS_TERMINATE && cleanup_event != NULL) {
+        (void)WaitForSingleObject(cleanup_event, 3000U);
+    }
+    return TRUE;
 }
 static void tedit_windows_signal(int number) {
-    (void)number;
-    InterlockedOr(&signal_flags, 2L);
+    /* The C runtime resets a handler to SIG_DFL before calling it. */
+    (void)signal(number, tedit_windows_signal);
+    InterlockedOr(&signal_flags, number == SIGTERM ? TEDIT_WINDOWS_TERMINATE : TEDIT_WINDOWS_QUIT);
 }
 void tedit_terminal_install_signal_handlers(void) {
     (void)signal(SIGINT, tedit_windows_signal);
     (void)signal(SIGTERM, tedit_windows_signal);
+#ifdef SIGBREAK
+    (void)signal(SIGBREAK, tedit_windows_signal);
+#endif
 }
 int tedit_terminal_take_signals(void) {
     return (int)InterlockedExchange(&signal_flags, 0L);
@@ -76,11 +98,13 @@ bool tedit_terminal_start(TeditTerminal *terminal, int input_fd, int output_fd, 
     terminal->saved_input_cp = GetConsoleCP();
     terminal->saved_output_cp = GetConsoleOutputCP();
     mode = terminal->saved_input_mode;
-    mode &= ~(DWORD)(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT |
-                      ENABLE_QUICK_EDIT_MODE | ENABLE_VIRTUAL_TERMINAL_INPUT);
+    mode &= ~(DWORD)(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT | ENABLE_QUICK_EDIT_MODE);
     mode |= ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT | ENABLE_MOUSE_INPUT;
-    if (!SetConsoleMode(input, mode) ||
-        !SetConsoleMode(output, terminal->saved_output_mode | ENABLE_PROCESSED_OUTPUT |
+    /* VT input lets the console encode keys and bracketed paste exactly like a POSIX terminal.
+     * Consoles without it still deliver key records, which are translated below. */
+    if (!SetConsoleMode(input, mode | ENABLE_VIRTUAL_TERMINAL_INPUT) &&
+        !SetConsoleMode(input, mode & ~(DWORD)ENABLE_VIRTUAL_TERMINAL_INPUT)) goto failure;
+    if (!SetConsoleMode(output, terminal->saved_output_mode | ENABLE_PROCESSED_OUTPUT |
                                 ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
         !SetConsoleCP(CP_UTF8) || !SetConsoleOutputCP(CP_UTF8)) goto failure;
     stage = "binary output";
@@ -90,7 +114,8 @@ bool tedit_terminal_start(TeditTerminal *terminal, int input_fd, int output_fd, 
     if (cleanup_event == NULL) cleanup_event = CreateEventW(NULL, TRUE, FALSE, NULL);
     else ResetEvent(cleanup_event);
     if (cleanup_event == NULL || !SetConsoleCtrlHandler(tedit_windows_control, TRUE)) goto failure;
-    repeats = 0U; repeated_length = 0U; high_surrogate = 0; previous_buttons = 0U; wheel_remainder = 0;
+    record_index = 0U; record_count = 0U; pending_length = 0U; pending_offset = 0U; pending_repeats = 0U;
+    high_surrogate = 0; previous_buttons = 0U; wheel_remainder = 0;
     stage = "initial screen";
     terminal->active = true;
     if (!tedit_terminal_write_all(output_fd, enable, (unsigned)strlen(enable)) ||
@@ -131,7 +156,8 @@ void tedit_terminal_restore(TeditTerminal *terminal) {
 }
 bool tedit_windows_input_ready(void) {
     DWORD count;
-    return repeats > 0U || (GetNumberOfConsoleInputEvents(GetStdHandle(STD_INPUT_HANDLE), &count) && count > 0U);
+    return pending_offset < pending_length || record_index < record_count ||
+           (GetNumberOfConsoleInputEvents(GetStdHandle(STD_INPUT_HANDLE), &count) && count > 0U);
 }
 static unsigned tedit_windows_modifiers(DWORD state) {
     unsigned modifiers = 1U;
@@ -140,19 +166,40 @@ static unsigned tedit_windows_modifiers(DWORD state) {
     if ((state & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0U) modifiers += 4U;
     return modifiers;
 }
-static int tedit_windows_key(const KEY_EVENT_RECORD *key) {
+/* Combines UTF-16 units across records (and across reads). Returns 0 while a pair is open. */
+static uint32_t tedit_windows_codepoint(uint32_t unit) {
+    uint32_t high = (uint32_t)high_surrogate;
+    if (unit == 0U) return 0U;
+    if (unit >= 0xd800U && unit <= 0xdbffU) { high_surrogate = (wchar_t)unit; return 0U; }
+    high_surrogate = 0;
+    if (unit >= 0xdc00U && unit <= 0xdfffU) {
+        return high != 0U ? 0x10000U + ((high - 0xd800U) << 10U) + unit - 0xdc00U : 0xfffdU;
+    }
+    return unit;
+}
+static int tedit_windows_text(uint32_t unit, uint8_t *output) {
+    uint32_t glyph = tedit_windows_codepoint(unit);
+    return glyph == 0U ? 0 : (int)tedit_utf8_encode(glyph, output);
+}
+static int tedit_windows_key(const KEY_EVENT_RECORD *key, uint8_t *output) {
+    char *text = (char *)output;
     unsigned modifiers = tedit_windows_modifiers(key->dwControlKeyState);
     unsigned parameter = 1U;
     char final = '\0';
     uint32_t glyph = (uint32_t)key->uChar.UnicodeChar;
-    if (!key->bKeyDown) return 0;
+    if (!key->bKeyDown) {
+        /* Alt+numpad composition delivers its character only on the Alt key-up record. */
+        return key->wVirtualKeyCode == VK_MENU && glyph != 0U ? tedit_windows_text(glyph, output) : 0;
+    }
+    /* With VT input the console already encoded the key as text or an escape sequence. */
+    if (key->wVirtualKeyCode == 0U && glyph != 0U) return tedit_windows_text(glyph, output);
     if (key->wVirtualKeyCode == VK_BACK) glyph = 127U;
     if (key->wVirtualKeyCode == VK_TAB && modifiers == 2U) {
-        return snprintf(repeated, sizeof(repeated), "\033[Z");
+        return snprintf(text, TEDIT_WINDOWS_RECORD_BYTES, "\033[Z");
     }
     if (glyph > 0U && glyph < 32U && modifiers == 5U &&
         key->wVirtualKeyCode != VK_RETURN && key->wVirtualKeyCode != VK_TAB) {
-        repeated[0] = (char)glyph; return 1;
+        output[0] = (uint8_t)glyph; return 1;
     }
     if (glyph > 0U && glyph < 32U && (key->dwControlKeyState & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0U &&
         key->wVirtualKeyCode != VK_RETURN && key->wVirtualKeyCode != VK_TAB &&
@@ -180,73 +227,93 @@ static int tedit_windows_key(const KEY_EVENT_RECORD *key) {
     case VK_F12: parameter = 24U; final = '~'; break;
     default: break;
     }
-    if (final != '\0') return snprintf(repeated, sizeof(repeated), "\033[%u;%u%c", parameter, modifiers, final);
-    if (glyph >= 0xd800U && glyph <= 0xdbffU) { high_surrogate = (wchar_t)glyph; return 0; }
-    if (glyph >= 0xdc00U && glyph <= 0xdfffU) {
-        glyph = high_surrogate != 0 ? 0x10000U + (((uint32_t)high_surrogate - 0xd800U) << 10U) +
-                                    glyph - 0xdc00U : 0xfffdU;
+    if (final != '\0') {
+        return snprintf(text, TEDIT_WINDOWS_RECORD_BYTES, "\033[%u;%u%c", parameter, modifiers, final);
     }
-    high_surrogate = 0;
+    glyph = tedit_windows_codepoint(glyph);
     /* AltGr is text input, not a Ctrl+Alt shortcut. */
     if ((key->dwControlKeyState & RIGHT_ALT_PRESSED) != 0U && glyph >= 0x20U) modifiers = 1U;
+    /* Ctrl+Space; a VT-input console reports it as Ctrl+Shift+2 without a character. */
     if (glyph == 0U && (modifiers == 5U || modifiers == 6U) &&
-        (key->wVirtualKeyCode == VK_SPACE || key->wVirtualKeyCode == '2')) glyph = '@';
+        (key->wVirtualKeyCode == VK_SPACE || key->wVirtualKeyCode == '2')) {
+        glyph = '@'; modifiers = 5U;
+    }
     if (glyph == 0U) return 0;
-    if (modifiers == 1U) {
-        uint8_t utf8[4];
-        size_t length = tedit_utf8_encode(glyph, utf8);
-        memcpy(repeated, utf8, length);
-        return (int)length;
-    }
-    return snprintf(repeated, sizeof(repeated), "\033[%u;%uu", (unsigned)glyph, modifiers);
+    if (modifiers == 1U) return (int)tedit_utf8_encode(glyph, output);
+    return snprintf(text, TEDIT_WINDOWS_RECORD_BYTES, "\033[%u;%uu", (unsigned)glyph, modifiers);
 }
-ssize_t tedit_windows_read_input(uint8_t *data, size_t capacity) {
-    INPUT_RECORD record;
-    DWORD count;
-    int length = 0;
-    if (data == NULL || capacity < sizeof(repeated)) { errno = EINVAL; return -1; }
-    if (repeats == 0U) {
-        if (!ReadConsoleInputW(GetStdHandle(STD_INPUT_HANDLE), &record, 1U, &count)) {
-            tedit_win_errno(GetLastError()); return -1;
+static int tedit_windows_mouse(const MOUSE_EVENT_RECORD *mouse, uint8_t *output, unsigned *repeats) {
+    unsigned button;
+    char suffix = 'M';
+    DWORD buttons = mouse->dwButtonState & 0xffffU;
+    *repeats = 1U;
+    if (mouse->dwEventFlags == MOUSE_WHEELED) {
+        wheel_remainder += (int)(SHORT)HIWORD(mouse->dwButtonState);
+        if (wheel_remainder > -WHEEL_DELTA && wheel_remainder < WHEEL_DELTA) return 0;
+        button = wheel_remainder > 0 ? 64U : 65U;
+        *repeats = (unsigned)(wheel_remainder > 0 ? wheel_remainder : -wheel_remainder) / WHEEL_DELTA;
+        wheel_remainder %= WHEEL_DELTA;
+    } else {
+        DWORD pressed = buttons != 0U ? buttons : previous_buttons;
+        button = (pressed & FROM_LEFT_1ST_BUTTON_PRESSED) != 0U ? 0U :
+                 (pressed & RIGHTMOST_BUTTON_PRESSED) != 0U ? 2U : 1U;
+        if (buttons == 0U) suffix = 'm';
+        if (mouse->dwEventFlags == MOUSE_MOVED) {
+            if (buttons == 0U) return 0;
+            button |= 32U;
         }
-        if (count == 0U) return 0;
-        if (record.EventType == WINDOW_BUFFER_SIZE_EVENT) InterlockedOr(&signal_flags, 1L);
-        else if (record.EventType == KEY_EVENT) {
-            length = tedit_windows_key(&record.Event.KeyEvent);
-            repeats = record.Event.KeyEvent.wRepeatCount;
-        } else if (record.EventType == MOUSE_EVENT) {
-            MOUSE_EVENT_RECORD *mouse = &record.Event.MouseEvent;
-            unsigned button;
-            char suffix = 'M';
-            DWORD buttons = mouse->dwButtonState & 0xffffU;
-            repeats = 1U;
-            if (mouse->dwEventFlags == MOUSE_WHEELED) {
-                wheel_remainder += (int)(SHORT)HIWORD(mouse->dwButtonState);
-                if (wheel_remainder > -WHEEL_DELTA && wheel_remainder < WHEEL_DELTA) { repeats = 0U; return 0; }
-                button = wheel_remainder > 0 ? 64U : 65U;
-                repeats = (unsigned)(wheel_remainder > 0 ? wheel_remainder : -wheel_remainder) / WHEEL_DELTA;
-                wheel_remainder %= WHEEL_DELTA;
-            } else {
-                DWORD pressed = buttons != 0U ? buttons : previous_buttons;
-                button = (pressed & FROM_LEFT_1ST_BUTTON_PRESSED) != 0U ? 0U :
-                         (pressed & RIGHTMOST_BUTTON_PRESSED) != 0U ? 2U : 1U;
-                if (buttons == 0U) suffix = 'm';
-                if (mouse->dwEventFlags == MOUSE_MOVED) {
-                    if (buttons == 0U) { repeats = 0U; return 0; }
-                    button |= 32U;
-                }
-                if (mouse->dwEventFlags == MOUSE_HWHEELED) { repeats = 0U; return 0; }
-                previous_buttons = buttons;
-            }
-            length = snprintf(repeated, sizeof(repeated), "\033[<%u;%d;%d%c", button,
-                               (int)mouse->dwMousePosition.X + 1, (int)mouse->dwMousePosition.Y + 1, suffix);
-        }
-        if (length <= 0 || (size_t)length >= sizeof(repeated)) { repeats = 0U; return 0; }
-        repeated_length = (size_t)length;
-        if (repeats == 0U) repeats = 1U;
+        if (mouse->dwEventFlags == MOUSE_HWHEELED) return 0;
+        previous_buttons = buttons;
     }
-    memcpy(data, repeated, repeated_length); repeats--;
-    return (ssize_t)repeated_length;
+    return snprintf((char *)output, TEDIT_WINDOWS_RECORD_BYTES, "\033[<%u;%d;%d%c", button,
+                    (int)mouse->dwMousePosition.X + 1, (int)mouse->dwMousePosition.Y + 1, suffix);
+}
+static void tedit_windows_convert(const INPUT_RECORD *record) {
+    int length = 0;
+    unsigned repeats = 1U;
+    if (record->EventType == WINDOW_BUFFER_SIZE_EVENT) {
+        InterlockedOr(&signal_flags, TEDIT_WINDOWS_RESIZE);
+    } else if (record->EventType == KEY_EVENT) {
+        length = tedit_windows_key(&record->Event.KeyEvent, pending);
+        if (record->Event.KeyEvent.bKeyDown && record->Event.KeyEvent.wRepeatCount > 1U) {
+            repeats = record->Event.KeyEvent.wRepeatCount;
+        }
+    } else if (record->EventType == MOUSE_EVENT) {
+        length = tedit_windows_mouse(&record->Event.MouseEvent, pending, &repeats);
+    }
+    pending_offset = 0U;
+    pending_length = length > 0 && (size_t)length < sizeof(pending) && repeats > 0U ? (size_t)length : 0U;
+    pending_repeats = pending_length > 0U ? repeats - 1U : 0U;
+}
+/* Drains every record that is already queued, up to capacity bytes, without waiting.
+ * Bytes that do not fit stay pending for the next call. */
+ssize_t tedit_windows_read_input(uint8_t *data, size_t capacity) {
+    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    size_t used = 0U;
+    if (data == NULL || capacity == 0U) { errno = EINVAL; return -1; }
+    while (used < capacity) {
+        if (pending_offset < pending_length) {
+            size_t chunk = pending_length - pending_offset;
+            if (chunk > capacity - used) chunk = capacity - used;
+            memcpy(data + used, pending + pending_offset, chunk);
+            used += chunk; pending_offset += chunk;
+            if (pending_offset == pending_length && pending_repeats > 0U) { pending_repeats--; pending_offset = 0U; }
+            continue;
+        }
+        if (record_index == record_count) {
+            DWORD available = 0U, count = 0U;
+            if (!GetNumberOfConsoleInputEvents(input, &available) ||
+                (available > 0U && !ReadConsoleInputW(input, records, available < TEDIT_WINDOWS_RECORD_BATCH ?
+                                                      available : TEDIT_WINDOWS_RECORD_BATCH, &count))) {
+                if (used > 0U) break;
+                tedit_win_errno(GetLastError()); return -1;
+            }
+            record_index = 0U; record_count = count;
+            if (count == 0U) break;
+        }
+        tedit_windows_convert(&records[record_index++]);
+    }
+    return (ssize_t)used;
 }
 ssize_t tedit_terminal_read_input(TeditTerminal *terminal, uint8_t *data, size_t capacity) {
     (void)terminal;
