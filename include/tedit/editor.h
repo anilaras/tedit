@@ -17,7 +17,11 @@ enum {
     TEDIT_EDITOR_SEARCH_CAPACITY = 256,
     TEDIT_EDITOR_INPUT_CAPACITY = 4096,
     TEDIT_EDITOR_GRAPHEME_CAPACITY = 64,
-    TEDIT_EDITOR_PLACEHOLDER_CAPACITY = 8
+    TEDIT_EDITOR_PLACEHOLDER_CAPACITY = 8,
+    TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES = 64,
+    /* Brace folds are offered when the closing brace lies within this many
+     * bytes of the opening line, which bounds the per-line scan. */
+    TEDIT_EDITOR_FOLD_SCAN_BYTES = 1024 * 1024
 };
 
 typedef enum TeditEditorKind {
@@ -122,11 +126,17 @@ typedef struct TeditEditor {
     char pending_encoding[TEDIT_FILE_ENCODING_CAPACITY];
     TeditSyntaxDefinition syntax;
     const TeditSyntaxPlugin *syntax_plugin;
+    /* Lexer state at the start of every TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES-th
+     * line; syntax_valid_lines counts the valid checkpoints.  The cursor keeps
+     * the state at the start of the last highlighted line, so consecutive
+     * lines are lexed once. */
     TeditSyntaxState *syntax_states;
     size_t syntax_state_count;
     size_t syntax_state_capacity;
     size_t syntax_valid_lines;
     uint64_t syntax_document_state;
+    size_t syntax_cursor_line;
+    TeditSyntaxState syntax_cursor_state;
     uint8_t *syntax_line_buffer;
     size_t syntax_line_capacity;
     TeditSyntaxSpan syntax_spans[TEDIT_SYNTAX_MAX_SPANS];

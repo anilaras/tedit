@@ -40,9 +40,10 @@ undoable edit. Overwrite mode replaces the grapheme under the cursor but never a
 line break: typing at the end of a line inserts, and Enter always splits the
 line.
 
-Text folding is enabled by default for text tabs. A line with a balanced
-brace-delimited block shows `-` in the line-number gutter; click it or press
-`Ctrl+-` to collapse the block, then use `+` or the same shortcut to expand it.
+Text folding is enabled by default for text tabs. A line whose opening brace
+has its balanced closing brace within 1 MiB shows `-` in the line-number
+gutter; click it or press `Ctrl+-` to collapse the block, then use `+` or the
+same shortcut to expand it. (The bound keeps drawing fast in large files.)
 Turning **Text folding** off in Editor Settings expands all local folds. Fold
 state is intentionally cleared after an edit so changed line numbers cannot
 hide unrelated content.
@@ -57,6 +58,13 @@ and clear the selection.
 `F1` opens the editor-specific help page. It documents file operations, search
 and replace, selection, cursor movement, editing, tabs, lint, settings, and the
 native-extension trust boundary. `Esc`, `F1`, or Enter closes help.
+
+Large files stay responsive up to the 512 MiB limit. The document's pieces are
+at most 16 KiB and indexed by offset and line, so moving, drawing, and editing
+near the end of a file costs about the same as near the top. Syntax
+highlighting keeps the lexer state every 64 lines and, after an edit, re-reads
+only from the edited line; the first jump to the end of a large highlighted
+file reads it once.
 
 ## Editor settings and extensions
 

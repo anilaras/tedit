@@ -70,77 +70,130 @@ static bool tedit_editor_ui_syntax_reserve_line(TeditEditor *editor, size_t capa
     editor->syntax_line_buffer = line; editor->syntax_line_capacity = next; return true;
 }
 
-static bool tedit_editor_ui_syntax_copy_line(TeditEditor *editor, size_t line,
+/*
+ * Copies the line that starts at *offset into the line buffer and advances
+ * *offset to the start of the next line, so consecutive lines are read in one
+ * pass.  Syntax work stays bounded independently from the document limit: an
+ * overlong line is reported as empty and remains editable with the normal
+ * text style.
+ */
+static bool tedit_editor_ui_syntax_copy_line(TeditEditor *editor, size_t *offset,
                                                size_t *length) {
-    size_t start = tedit_document_line_start(&editor->document, line);
-    size_t end = tedit_document_line_end(&editor->document, line);
+    const TeditDocument *document = &editor->document;
     size_t limit = editor->syntax_plugin != NULL ?
                    editor->syntax_plugin->max_line_bytes :
                    TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES;
-    *length = end - start;
-    /*
-     * Keep syntax work bounded independently from the document limit.  An
-     * overlong line remains editable/renderable with the normal text style.
-     */
-    if (*length > limit) {
-        *length = 0U;
-        return true;
+    size_t position = *offset, copied = 0U;
+    bool too_long = false;
+    uint8_t block[1024];
+    *length = 0U;
+    if (!tedit_editor_ui_syntax_reserve_line(editor, 1U)) return false;
+    while (position < document->length) {
+        size_t count = tedit_document_copy(document, position, block, sizeof(block)), index = 0U;
+        if (count == 0U) break;
+        while (index < count && block[index] != (uint8_t)'\n' && block[index] != (uint8_t)'\r') index++;
+        if (!too_long && index > limit - copied) too_long = true;
+        if (!too_long && index > 0U) {
+            if (!tedit_editor_ui_syntax_reserve_line(editor, copied + index)) return false;
+            memcpy(editor->syntax_line_buffer + copied, block, index);
+            copied += index;
+        }
+        position += index;
+        if (index < count) {
+            uint8_t next = 0U;
+            position++;
+            if (block[index] == (uint8_t)'\r' &&
+                (index + 1U < count ? block[index + 1U] == (uint8_t)'\n' :
+                 tedit_document_byte_at(document, position, &next) && next == (uint8_t)'\n')) position++;
+            *offset = position;
+            *length = too_long ? 0U : copied;
+            return true;
+        }
     }
-    if (!tedit_editor_ui_syntax_reserve_line(editor, *length > 0U ? *length : 1U)) return false;
-    return *length == 0U ||
-           tedit_document_copy(&editor->document, start, editor->syntax_line_buffer, *length) == *length;
+    *offset = document->length;
+    *length = too_long ? 0U : copied;
+    return true;
 }
 
+/* Lexes the line at *offset from `state`; with `keep_spans` its spans become
+ * current.  *offset advances to the next line. */
+static bool tedit_editor_ui_syntax_lex(TeditEditor *editor, size_t *offset,
+                                         TeditSyntaxState *state, bool keep_spans) {
+    size_t length, count = 0U;
+    const size_t capacity = sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]);
+    if (!tedit_editor_ui_syntax_copy_line(editor, offset, &length)) return false;
+    if (editor->syntax_plugin != NULL) {
+        if (!tedit_syntax_plugin_tokenize(editor->syntax_plugin, editor->syntax_line_buffer, length,
+                                           &state->plugin_state, editor->syntax_spans, capacity,
+                                           &count)) {
+            count = 0U;
+        }
+    } else {
+        count = tedit_syntax_tokenize(&editor->syntax, editor->syntax_line_buffer, length, state,
+                                      editor->syntax_spans, capacity);
+    }
+    if (keep_spans) editor->syntax_span_count = count;
+    return true;
+}
+
+/*
+ * Highlights `line`.  Lexer states are kept for every
+ * TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES-th line, so memory stays a fraction of
+ * the line count, and an edit only discards the checkpoints after the line it
+ * changed.  Consecutive lines continue from the previous line's state.
+ */
 static bool tedit_editor_ui_syntax_prepare(TeditEditor *editor, size_t line) {
-    size_t current, length;
-    if (!editor->syntax_enabled) { editor->syntax_span_count = 0U; return false; }
+    const size_t step = TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES;
+    size_t block = line / step, current, start, offset;
+    TeditSyntaxState state;
+    editor->syntax_span_count = 0U;
+    if (!editor->syntax_enabled) return false;
     if (editor->syntax_document_state != editor->document.current_state) {
-        editor->syntax_valid_lines = 0U;
+        size_t keep = 0U, changed_line = 0U;
+        if (editor->syntax_document_state != UINT64_MAX && editor->document.edit_low != SIZE_MAX) {
+            size_t low = editor->document.edit_low;
+            tedit_document_offset_position(&editor->document, low > 0U ? low - 1U : 0U,
+                                            &changed_line, NULL);
+            keep = changed_line / step + 1U;
+        }
+        if (keep < editor->syntax_valid_lines) editor->syntax_valid_lines = keep;
+        if (keep == 0U || editor->syntax_cursor_line > changed_line) editor->syntax_cursor_line = SIZE_MAX;
+        editor->document.edit_low = SIZE_MAX;
         editor->syntax_document_state = editor->document.current_state;
     }
-    if (!tedit_editor_ui_syntax_reserve_states(editor, line + 2U)) return false;
+    if (block == SIZE_MAX || !tedit_editor_ui_syntax_reserve_states(editor, block + 1U)) return false;
     if (editor->syntax_valid_lines == 0U) {
         memset(&editor->syntax_states[0], 0, sizeof(editor->syntax_states[0]));
         editor->syntax_valid_lines = 1U;
+        /* Checkpoints are rebuilt from the current text, so earlier edits are moot. */
+        editor->document.edit_low = SIZE_MAX;
+        editor->syntax_document_state = editor->document.current_state;
+        editor->syntax_cursor_line = SIZE_MAX;
     }
-    for (current = editor->syntax_valid_lines - 1U; current < line; current++) {
-        TeditSyntaxState state = editor->syntax_states[current];
-        if (!tedit_editor_ui_syntax_copy_line(editor, current, &length)) return false;
-        if (editor->syntax_plugin != NULL) {
-            size_t ignored = 0U;
-            (void)tedit_syntax_plugin_tokenize(
-                editor->syntax_plugin, editor->syntax_line_buffer, length,
-                &state.plugin_state, editor->syntax_spans,
-                sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]),
-                &ignored);
-        } else {
-            (void)tedit_syntax_tokenize(
-                &editor->syntax, editor->syntax_line_buffer, length,
-                &state, editor->syntax_spans,
-                sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]));
+    while (editor->syntax_valid_lines <= block) {
+        size_t checkpoint = editor->syntax_valid_lines;
+        state = editor->syntax_states[checkpoint - 1U];
+        offset = tedit_document_line_start(&editor->document, (checkpoint - 1U) * step);
+        for (current = 0U; current < step; current++) {
+            if (!tedit_editor_ui_syntax_lex(editor, &offset, &state, false)) return false;
         }
-        editor->syntax_states[current + 1U] = state;
-        editor->syntax_valid_lines = current + 2U;
+        editor->syntax_states[checkpoint] = state;
+        editor->syntax_valid_lines = checkpoint + 1U;
     }
-    if (!tedit_editor_ui_syntax_copy_line(editor, line, &length)) return false;
-    {
-        TeditSyntaxState state = editor->syntax_states[line];
-        if (editor->syntax_plugin != NULL) {
-            if (!tedit_syntax_plugin_tokenize(
-                    editor->syntax_plugin, editor->syntax_line_buffer, length,
-                    &state.plugin_state, editor->syntax_spans,
-                    sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]),
-                    &editor->syntax_span_count)) {
-                editor->syntax_span_count = 0U;
-            }
-        } else {
-            editor->syntax_span_count = tedit_syntax_tokenize(
-                &editor->syntax, editor->syntax_line_buffer, length, &state,
-                editor->syntax_spans,
-                sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]));
-        }
+    start = block * step;
+    state = editor->syntax_states[block];
+    if (editor->syntax_cursor_line != SIZE_MAX && editor->syntax_cursor_line > start &&
+        editor->syntax_cursor_line <= line) {
+        start = editor->syntax_cursor_line;
+        state = editor->syntax_cursor_state;
     }
-    return true;
+    offset = tedit_document_line_start(&editor->document, start);
+    for (current = start; current < line; current++) {
+        if (!tedit_editor_ui_syntax_lex(editor, &offset, &state, false)) return false;
+    }
+    editor->syntax_cursor_line = line;
+    editor->syntax_cursor_state = state;
+    return tedit_editor_ui_syntax_lex(editor, &offset, &state, true);
 }
 
 static int tedit_editor_ui_digits(size_t value) {

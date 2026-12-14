@@ -657,7 +657,86 @@ done:
     return ok;
 }
 
+static bool test_editor_ui_same_screen(const TeditRenderer *left, const TeditRenderer *right) {
+    size_t index;
+    if (left->cell_count != right->cell_count) return false;
+    for (index = 0U; index < left->cell_count; index++) {
+        const TeditCell *a = &left->current[index], *b = &right->current[index];
+        if (a->glyph != b->glyph || a->foreground != b->foreground ||
+            a->attributes != b->attributes) return false;
+    }
+    return true;
+}
+
+/*
+ * Highlighting after an edit keeps the lexer checkpoints before the edited
+ * line; the result must match highlighting the whole document from scratch.
+ */
+static bool test_editor_ui_incremental_syntax(void) {
+    /* Text to insert at the start of a line (NULL: undo), then the line shown. */
+    static const struct { const char *text; size_t edit_line; size_t view_line; } steps[] = {
+        { "/*", 5U, 300U }, { NULL, 0U, 300U }, { "/*", 200U, 350U }, { "*/", 260U, 330U },
+        { NULL, 0U, 280U }, { "x\n/* y\n", 70U, 399U }, { "\"", 120U, 140U }, { "\n", 2U, 390U },
+        { NULL, 0U, 100U }
+    };
+    TeditRenderer incremental = { 0 }, scratch = { 0 };
+    TeditEditor editor;
+    TeditUi ui;
+    TeditTabLabel tab = { .title = "a.c", .kind_marker = 'T' };
+    char text[16384];
+    size_t length = 0U, line, step;
+    bool ok = false;
+    tedit_ui_init(&ui);
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    for (line = 0U; line < 400U; line++) {
+        const char *body = line == 390U ? "close */" :
+                           line % 7U == 3U ? "int value = 1; // note" : "if (x) { y(\"s\"); }";
+        int written = snprintf(text + length, sizeof(text) - length, "%s\n", body);
+        TEDIT_TEST_EDITOR_UI_CHECK(written > 0 && (size_t)written < sizeof(text) - length);
+        length += (size_t)written;
+    }
+    TEDIT_TEST_EDITOR_UI_CHECK(
+        tedit_renderer_resize(&incremental, 80, 24) && tedit_renderer_resize(&scratch, 80, 24) &&
+        tedit_editor_new_text(&editor, (const uint8_t *)text, length, false));
+    tedit_syntax_builtin_c(&editor.syntax);
+    editor.syntax_enabled = true;
+    /* An edit on the last line keeps every earlier checkpoint. */
+    editor.cursor = editor.anchor = editor.document.length;
+    tedit_editor_ui_render(&ui, &editor, &incremental, &tab, 1U, 0U);
+    TEDIT_TEST_EDITOR_UI_CHECK(tedit_editor_insert(&editor, (const uint8_t *)"x", 1U));
+    editor.cursor = editor.anchor = 0U;
+    tedit_editor_ui_render(&ui, &editor, &incremental, &tab, 1U, 0U);
+    TEDIT_TEST_EDITOR_UI_CHECK(editor.syntax_valid_lines == 400U / TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES + 1U);
+    for (step = 0U; step < sizeof(steps) / sizeof(steps[0]); step++) {
+        /* Highlight down to the end first so every checkpoint exists. */
+        editor.cursor = editor.anchor = editor.document.length;
+        tedit_editor_ui_render(&ui, &editor, &incremental, &tab, 1U, 0U);
+        editor.cursor = editor.anchor = tedit_document_line_start(&editor.document, steps[step].edit_line);
+        if (steps[step].text == NULL) {
+            TEDIT_TEST_EDITOR_UI_CHECK(tedit_editor_undo(&editor));
+        } else {
+            TEDIT_TEST_EDITOR_UI_CHECK(tedit_editor_insert(&editor, (const uint8_t *)steps[step].text,
+                                                           strlen(steps[step].text)));
+        }
+        editor.cursor = editor.anchor = tedit_document_line_start(&editor.document, steps[step].view_line);
+        tedit_editor_ui_render(&ui, &editor, &incremental, &tab, 1U, 0U);
+        editor.syntax_valid_lines = 0U;
+        editor.syntax_document_state = UINT64_MAX;
+        tedit_editor_ui_render(&ui, &editor, &scratch, &tab, 1U, 0U);
+        TEDIT_TEST_EDITOR_UI_CHECK(test_editor_ui_same_screen(&incremental, &scratch));
+    }
+    /* One checkpoint per TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES lines. */
+    TEDIT_TEST_EDITOR_UI_CHECK(editor.syntax_state_capacity <= 64U &&
+                               editor.syntax_valid_lines <= 400U / TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES + 1U);
+    ok = true;
+done:
+    tedit_renderer_destroy(&incremental);
+    tedit_renderer_destroy(&scratch);
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
 bool test_editor_ui(void) {
     return test_editor_ui_main() && test_editor_ui_dialogs() &&
-           test_editor_ui_controls_and_scroll();
+           test_editor_ui_controls_and_scroll() && test_editor_ui_incremental_syntax();
 }

@@ -369,9 +369,36 @@ static bool test_editor_wrapped_movement(void) {
     return ok;
 }
 
+/*
+ * Brace folds: the opening brace must be on the line and its match within
+ * TEDIT_EDITOR_FOLD_SCAN_BYTES, so a line never makes a frame scan the file.
+ */
+static bool test_editor_fold_bounds(void) {
+    enum { FILLER = TEDIT_EDITOR_FOLD_SCAN_BYTES + 4096 };
+    static const uint8_t head[] = "near {\n x\n}\nfar {\n";
+    TeditEditor editor;
+    uint8_t *text = malloc(sizeof(head) - 1U + FILLER + 2U);
+    size_t length = 0U, index, end_line = 0U;
+    bool ok = text != NULL;
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    if (ok) {
+        memcpy(text, head, sizeof(head) - 1U); length = sizeof(head) - 1U;
+        for (index = 0U; index < FILLER; index += 2U) { text[length++] = 'y'; text[length++] = '\n'; }
+        text[length++] = '}'; text[length++] = '\n';
+    }
+    ok = ok && tedit_editor_new_text(&editor, text, length, false) &&
+         tedit_editor_fold_range(&editor, 0U, &end_line) && end_line == 2U &&
+         !tedit_editor_fold_range(&editor, 1U, &end_line) && end_line == 1U &&
+         !tedit_editor_fold_range(&editor, 3U, &end_line) &&
+         !tedit_editor_fold_range(&editor, 4U, &end_line);
+    tedit_editor_destroy(&editor);
+    free(text);
+    return ok;
+}
+
 bool test_editor(void) {
     return test_text_editor() && test_hex_editor() && test_editor_undo_cursor() &&
            test_editor_find_regressions() && test_editor_typing_regressions() &&
            test_editor_paste_line_endings() && test_editor_search_prompt() &&
-           test_editor_wrapped_movement();
+           test_editor_wrapped_movement() && test_editor_fold_bounds();
 }

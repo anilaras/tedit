@@ -15,7 +15,6 @@ void tedit_editor_set_status(TeditEditor *editor, const char *status) {
 static void tedit_editor_document_changed(TeditEditor *editor) {
     if (editor == NULL) return;
     tedit_lint_invalidate(&editor->lint);
-    editor->syntax_valid_lines = 0U;
     editor->bracket_cache_valid = false;
     editor->selection_metric_valid = false;
     editor->preferred_column = SIZE_MAX;
@@ -828,10 +827,25 @@ static bool tedit_editor_fold_reserve(TeditEditor *editor, size_t capacity) {
     return true;
 }
 
-static bool tedit_editor_fold_byte_at(const TeditEditor *editor, size_t offset,
+typedef struct TeditEditorFoldReader {
+    const TeditDocument *document;
+    size_t base;
+    size_t count;
+    uint8_t data[4096];
+} TeditEditorFoldReader;
+
+/* Reads the document through a small window instead of one lookup a byte. */
+static bool tedit_editor_fold_byte_at(TeditEditorFoldReader *reader, size_t offset,
                                        uint8_t *byte) {
-    return editor != NULL && byte != NULL && offset < editor->document.length &&
-           tedit_document_byte_at(&editor->document, offset, byte);
+    if (offset >= reader->document->length) return false;
+    if (offset < reader->base || offset - reader->base >= reader->count) {
+        reader->base = offset;
+        reader->count = tedit_document_copy(reader->document, offset, reader->data,
+                                            sizeof(reader->data));
+        if (reader->count == 0U) return false;
+    }
+    *byte = reader->data[offset - reader->base];
+    return true;
 }
 
 bool tedit_editor_fold_range(const TeditEditor *editor, size_t line,
@@ -840,20 +854,26 @@ bool tedit_editor_fold_range(const TeditEditor *editor, size_t line,
     bool block_comment = false, escaped = false, found_open = false;
     size_t position, line_start, line_end, depth = 0U;
     uint8_t byte, next;
+    TeditEditorFoldReader reader;
     if (end_line != NULL) *end_line = line;
     if (editor == NULL || editor->kind != TEDIT_EDITOR_TEXT ||
         line >= tedit_document_line_count(&editor->document)) return false;
     line_start = tedit_document_line_start(&editor->document, line);
     line_end = tedit_document_line_end(&editor->document, line);
+    reader.document = &editor->document; reader.base = 0U; reader.count = 0U;
     for (position = line_start; position < editor->document.length; position++) {
-        if (!tedit_editor_fold_byte_at(editor, position, &byte)) return false;
+        /* The opening brace must be on the line, and the search for its match
+         * is bounded so drawing a line never walks a whole large file. */
+        if (position >= line_end &&
+            (!found_open || position - line_end >= (size_t)TEDIT_EDITOR_FOLD_SCAN_BYTES)) return false;
+        if (!tedit_editor_fold_byte_at(&reader, position, &byte)) return false;
         if (line_comment) {
             if (byte == (uint8_t)'\n' || byte == (uint8_t)'\r') line_comment = false;
             continue;
         }
         if (block_comment) {
             if (byte == (uint8_t)'*' &&
-                tedit_editor_fold_byte_at(editor, position + 1U, &next) &&
+                tedit_editor_fold_byte_at(&reader, position + 1U, &next) &&
                 next == (uint8_t)'/') {
                 block_comment = false;
                 position++;
@@ -871,7 +891,7 @@ bool tedit_editor_fold_range(const TeditEditor *editor, size_t line,
             continue;
         }
         if (byte == (uint8_t)'/' &&
-            tedit_editor_fold_byte_at(editor, position + 1U, &next)) {
+            tedit_editor_fold_byte_at(&reader, position + 1U, &next)) {
             if (next == (uint8_t)'/') {
                 line_comment = true;
                 position++;
