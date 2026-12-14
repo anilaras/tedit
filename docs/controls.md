@@ -8,7 +8,7 @@
 - `+`: choose a new Serial, Text, or HEX tab
 - `F7`: rename active tab
 - `F8` / `F9`: previous / next tab
-- Wheel over the tab bar: previous / next tab
+- Wheel over the tab bar: previous / next tab (not while a dialog is open)
 - `Ctrl+W`: close active tab
 - `Ctrl+Q`: quit
 - `Ctrl+R`: force complete redraw
@@ -51,11 +51,13 @@ clickable `Cancel` button.
 
 ## Text editor
 
-- Arrows: move by grapheme or visual line
+- Left/Right: move by grapheme
+- Up/Down: move by displayed row when text wrap is on (by line when it is off),
+  keeping the column
 - `Ctrl+Left` / `Ctrl+Right`: move by word
 - `Home` / `End`: line start/end
 - `Ctrl+Home` / `Ctrl+End`: document start/end
-- `PageUp` / `PageDown`: page movement
+- `PageUp` / `PageDown`: move one screen of displayed rows
 - Add `Shift` to movement: extend selection
 - Drag: select; double-click: word; triple-click: line
 - `Ctrl+A/X/C/V`: select all, cut, copy, paste
@@ -72,6 +74,9 @@ clickable `Cancel` button.
 - `F6`: lint; `Shift+F6` / `Alt+F6`: next/previous diagnostic
 - `F10`: editor settings, syntax choice, and syntax extension loaders
 - `Ctrl+P`: command palette
+- `F1`: editor help; `F7`: rename tab; `F8` / `F9`: previous / next tab
+- `Ctrl+N` / `Ctrl+T` / `Ctrl+W`: new text tab, new serial tab, close tab
+- `Ctrl+Q`: quit; `Ctrl+R`: force complete redraw
 
 The mouse wheel scrolls the document viewport independently from the editing
 cursor, so text away from the cursor can be inspected without moving it.
@@ -93,14 +98,18 @@ before the shared object is executed.
 The same save, selection, clipboard, undo, find, and tab controls apply.
 `Tab`/`Shift+Tab` switches HEX nibble and ASCII focus. Go-to accepts decimal or
 `0x` offsets. Search accepts ASCII text or raw bytes prefixed with `hex:`, for
-example `hex: DE AD BE EF`.
+example `hex: DE AD BE EF`. Reopening Find shows the previous byte query in the
+same `hex:` form.
 
 ## Modals and mouse
 
 `Esc` cancels a modal, and every modal also has a clickable `Cancel` button.
-Dirty-close uses Save/Discard/Cancel. File conflicts use
-Overwrite/Reload/Save As/Cancel. Encoding failures use Convert to UTF-8/Save
-As/Cancel.
+Dirty-close uses Save/Discard/Cancel (`S`/`Enter`, `D`, `Esc`). File conflicts use
+Overwrite/Reload/Save As/Cancel (`O`, `R`, `A`, `Esc`); `Enter` chooses Save As,
+which keeps both the edits and the file on disk. Encoding failures use Convert
+to UTF-8/Save As/Cancel. Cancelling any of these dialogs, or the file browser
+they open, also cancels the tab close or quit that started them. The tab bar
+wheel does not switch tabs while a dialog is open.
 
 The Open/Save As/Load browser supports arrows, Home/End, PageUp/PageDown,
 wheel, click selection, and type-to-select by filename prefix. Enter or Right

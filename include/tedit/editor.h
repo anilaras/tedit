@@ -16,7 +16,12 @@ enum {
     TEDIT_EDITOR_STATUS_CAPACITY = 256,
     TEDIT_EDITOR_SEARCH_CAPACITY = 256,
     TEDIT_EDITOR_INPUT_CAPACITY = 4096,
-    TEDIT_EDITOR_GRAPHEME_CAPACITY = 64
+    TEDIT_EDITOR_GRAPHEME_CAPACITY = 64,
+    TEDIT_EDITOR_PLACEHOLDER_CAPACITY = 8,
+    TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES = 64,
+    /* Brace folds are offered when the closing brace lies within this many
+     * bytes of the opening line, which bounds the per-line scan. */
+    TEDIT_EDITOR_FOLD_SCAN_BYTES = 1024 * 1024
 };
 
 typedef enum TeditEditorKind {
@@ -69,6 +74,8 @@ typedef struct TeditEditor {
     size_t scroll_column;
     size_t scroll_wrap_row;
     size_t page_rows;
+    /* Text columns of the wrapped view, set when it is drawn; 0 = unknown. */
+    size_t wrap_columns;
     unsigned tab_width;
     bool selection_active;
     bool selection_metric_valid;
@@ -102,6 +109,8 @@ typedef struct TeditEditor {
     uint8_t pending_utf8[4];
     uint8_t pending_input[4];
     size_t pending_input_length;
+    bool pending_input_paste;
+    bool paste_pending_cr;
     size_t pending_utf8_length;
     size_t pending_utf8_expected;
     size_t pending_target;
@@ -117,11 +126,17 @@ typedef struct TeditEditor {
     char pending_encoding[TEDIT_FILE_ENCODING_CAPACITY];
     TeditSyntaxDefinition syntax;
     const TeditSyntaxPlugin *syntax_plugin;
+    /* Lexer state at the start of every TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES-th
+     * line; syntax_valid_lines counts the valid checkpoints.  The cursor keeps
+     * the state at the start of the last highlighted line, so consecutive
+     * lines are lexed once. */
     TeditSyntaxState *syntax_states;
     size_t syntax_state_count;
     size_t syntax_state_capacity;
     size_t syntax_valid_lines;
     uint64_t syntax_document_state;
+    size_t syntax_cursor_line;
+    TeditSyntaxState syntax_cursor_state;
     uint8_t *syntax_line_buffer;
     size_t syntax_line_capacity;
     TeditSyntaxSpan syntax_spans[TEDIT_SYNTAX_MAX_SPANS];
@@ -159,6 +174,10 @@ bool tedit_editor_delete_selection(TeditEditor *editor);
 size_t tedit_editor_selection_graphemes(TeditEditor *editor);
 
 bool tedit_editor_insert(TeditEditor *editor, const uint8_t *data, size_t length);
+/* Inserts pasted text; in text mode its line endings follow the document. */
+bool tedit_editor_paste(TeditEditor *editor, const uint8_t *data, size_t length);
+/* One byte of a bracketed paste, with the same line-ending rule. */
+bool tedit_editor_paste_byte(TeditEditor *editor, uint8_t byte);
 bool tedit_editor_input_byte(TeditEditor *editor, uint8_t byte);
 bool tedit_editor_newline(TeditEditor *editor);
 bool tedit_editor_backspace(TeditEditor *editor);
@@ -169,11 +188,36 @@ bool tedit_editor_undo(TeditEditor *editor);
 bool tedit_editor_redo(TeditEditor *editor);
 
 bool tedit_editor_find_next(TeditEditor *editor, bool backwards);
+/* Writes the Find prompt text that reproduces the current query: the literal
+ * text, or "hex:" followed by the bytes of a binary search. */
+void tedit_editor_search_prompt(const TeditEditor *editor, char *output, size_t capacity);
 bool tedit_editor_replace_current(TeditEditor *editor);
 size_t tedit_editor_replace_all(TeditEditor *editor);
 bool tedit_editor_goto_line(TeditEditor *editor, size_t one_based_line);
 size_t tedit_editor_line_visual_column(const TeditEditor *editor, size_t line, size_t offset);
 size_t tedit_editor_offset_for_column(const TeditEditor *editor, size_t line, size_t wanted);
+
+/*
+ * File text never reaches the terminal raw.  C0 controls and DEL are shown in
+ * caret notation (^[ for ESC, ^? for DEL); C1 controls (U+0080-U+009F) and
+ * invalid bytes as <9b>-style hex.  Returns the placeholder width, or 0 when
+ * the grapheme is displayable text.  Tab is handled separately.
+ */
+size_t tedit_editor_control_placeholder(const uint8_t *grapheme, size_t length,
+                                         char placeholder[TEDIT_EDITOR_PLACEHOLDER_CAPACITY]);
+/* Display columns of one grapheme that starts at display column visual. */
+size_t tedit_editor_grapheme_columns(const TeditEditor *editor, const uint8_t *grapheme,
+                                      size_t length, size_t visual);
+/* Reads the grapheme at position (not past end) and its display columns. */
+bool tedit_editor_grapheme_at(const TeditEditor *editor, size_t position, size_t end,
+                               size_t visual, uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY],
+                               size_t *length, size_t *columns);
+/* Wrapped layout of one logical line on rows that are columns wide. */
+size_t tedit_editor_wrap_rows(const TeditEditor *editor, size_t line, size_t columns);
+void tedit_editor_wrap_row_start(const TeditEditor *editor, size_t line, size_t columns,
+                                  size_t row, size_t *position, size_t *visual);
+size_t tedit_editor_wrap_row_of(const TeditEditor *editor, size_t line, size_t offset,
+                                 size_t columns);
 void tedit_editor_select_word_at(TeditEditor *editor, size_t offset);
 void tedit_editor_select_line_at(TeditEditor *editor, size_t line);
 bool tedit_editor_matching_bracket(TeditEditor *editor, size_t *at,

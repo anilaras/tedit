@@ -19,7 +19,8 @@ enum {
     TEDIT_EDITOR_COLOR_BLUE_BG = 44,
     TEDIT_EDITOR_COLOR_PANEL_BG = 40,
     TEDIT_EDITOR_COLOR_STATUS_BG = 46,
-    TEDIT_EDITOR_COLOR_LINE_NUMBER = 90
+    TEDIT_EDITOR_COLOR_LINE_NUMBER = 90,
+    TEDIT_EDITOR_COLOR_CONTROL = 91
 };
 
 enum { TEDIT_EDITOR_SETTINGS_COUNT = 9 };
@@ -69,77 +70,130 @@ static bool tedit_editor_ui_syntax_reserve_line(TeditEditor *editor, size_t capa
     editor->syntax_line_buffer = line; editor->syntax_line_capacity = next; return true;
 }
 
-static bool tedit_editor_ui_syntax_copy_line(TeditEditor *editor, size_t line,
+/*
+ * Copies the line that starts at *offset into the line buffer and advances
+ * *offset to the start of the next line, so consecutive lines are read in one
+ * pass.  Syntax work stays bounded independently from the document limit: an
+ * overlong line is reported as empty and remains editable with the normal
+ * text style.
+ */
+static bool tedit_editor_ui_syntax_copy_line(TeditEditor *editor, size_t *offset,
                                                size_t *length) {
-    size_t start = tedit_document_line_start(&editor->document, line);
-    size_t end = tedit_document_line_end(&editor->document, line);
+    const TeditDocument *document = &editor->document;
     size_t limit = editor->syntax_plugin != NULL ?
                    editor->syntax_plugin->max_line_bytes :
                    TEDIT_SYNTAX_PLUGIN_MAX_LINE_BYTES;
-    *length = end - start;
-    /*
-     * Keep syntax work bounded independently from the document limit.  An
-     * overlong line remains editable/renderable with the normal text style.
-     */
-    if (*length > limit) {
-        *length = 0U;
-        return true;
+    size_t position = *offset, copied = 0U;
+    bool too_long = false;
+    uint8_t block[1024];
+    *length = 0U;
+    if (!tedit_editor_ui_syntax_reserve_line(editor, 1U)) return false;
+    while (position < document->length) {
+        size_t count = tedit_document_copy(document, position, block, sizeof(block)), index = 0U;
+        if (count == 0U) break;
+        while (index < count && block[index] != (uint8_t)'\n' && block[index] != (uint8_t)'\r') index++;
+        if (!too_long && index > limit - copied) too_long = true;
+        if (!too_long && index > 0U) {
+            if (!tedit_editor_ui_syntax_reserve_line(editor, copied + index)) return false;
+            memcpy(editor->syntax_line_buffer + copied, block, index);
+            copied += index;
+        }
+        position += index;
+        if (index < count) {
+            uint8_t next = 0U;
+            position++;
+            if (block[index] == (uint8_t)'\r' &&
+                (index + 1U < count ? block[index + 1U] == (uint8_t)'\n' :
+                 tedit_document_byte_at(document, position, &next) && next == (uint8_t)'\n')) position++;
+            *offset = position;
+            *length = too_long ? 0U : copied;
+            return true;
+        }
     }
-    if (!tedit_editor_ui_syntax_reserve_line(editor, *length > 0U ? *length : 1U)) return false;
-    return *length == 0U ||
-           tedit_document_copy(&editor->document, start, editor->syntax_line_buffer, *length) == *length;
+    *offset = document->length;
+    *length = too_long ? 0U : copied;
+    return true;
 }
 
+/* Lexes the line at *offset from `state`; with `keep_spans` its spans become
+ * current.  *offset advances to the next line. */
+static bool tedit_editor_ui_syntax_lex(TeditEditor *editor, size_t *offset,
+                                         TeditSyntaxState *state, bool keep_spans) {
+    size_t length, count = 0U;
+    const size_t capacity = sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]);
+    if (!tedit_editor_ui_syntax_copy_line(editor, offset, &length)) return false;
+    if (editor->syntax_plugin != NULL) {
+        if (!tedit_syntax_plugin_tokenize(editor->syntax_plugin, editor->syntax_line_buffer, length,
+                                           &state->plugin_state, editor->syntax_spans, capacity,
+                                           &count)) {
+            count = 0U;
+        }
+    } else {
+        count = tedit_syntax_tokenize(&editor->syntax, editor->syntax_line_buffer, length, state,
+                                      editor->syntax_spans, capacity);
+    }
+    if (keep_spans) editor->syntax_span_count = count;
+    return true;
+}
+
+/*
+ * Highlights `line`.  Lexer states are kept for every
+ * TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES-th line, so memory stays a fraction of
+ * the line count, and an edit only discards the checkpoints after the line it
+ * changed.  Consecutive lines continue from the previous line's state.
+ */
 static bool tedit_editor_ui_syntax_prepare(TeditEditor *editor, size_t line) {
-    size_t current, length;
-    if (!editor->syntax_enabled) { editor->syntax_span_count = 0U; return false; }
+    const size_t step = TEDIT_EDITOR_SYNTAX_CHECKPOINT_LINES;
+    size_t block = line / step, current, start, offset;
+    TeditSyntaxState state;
+    editor->syntax_span_count = 0U;
+    if (!editor->syntax_enabled) return false;
     if (editor->syntax_document_state != editor->document.current_state) {
-        editor->syntax_valid_lines = 0U;
+        size_t keep = 0U, changed_line = 0U;
+        if (editor->syntax_document_state != UINT64_MAX && editor->document.edit_low != SIZE_MAX) {
+            size_t low = editor->document.edit_low;
+            tedit_document_offset_position(&editor->document, low > 0U ? low - 1U : 0U,
+                                            &changed_line, NULL);
+            keep = changed_line / step + 1U;
+        }
+        if (keep < editor->syntax_valid_lines) editor->syntax_valid_lines = keep;
+        if (keep == 0U || editor->syntax_cursor_line > changed_line) editor->syntax_cursor_line = SIZE_MAX;
+        editor->document.edit_low = SIZE_MAX;
         editor->syntax_document_state = editor->document.current_state;
     }
-    if (!tedit_editor_ui_syntax_reserve_states(editor, line + 2U)) return false;
+    if (block == SIZE_MAX || !tedit_editor_ui_syntax_reserve_states(editor, block + 1U)) return false;
     if (editor->syntax_valid_lines == 0U) {
         memset(&editor->syntax_states[0], 0, sizeof(editor->syntax_states[0]));
         editor->syntax_valid_lines = 1U;
+        /* Checkpoints are rebuilt from the current text, so earlier edits are moot. */
+        editor->document.edit_low = SIZE_MAX;
+        editor->syntax_document_state = editor->document.current_state;
+        editor->syntax_cursor_line = SIZE_MAX;
     }
-    for (current = editor->syntax_valid_lines - 1U; current < line; current++) {
-        TeditSyntaxState state = editor->syntax_states[current];
-        if (!tedit_editor_ui_syntax_copy_line(editor, current, &length)) return false;
-        if (editor->syntax_plugin != NULL) {
-            size_t ignored = 0U;
-            (void)tedit_syntax_plugin_tokenize(
-                editor->syntax_plugin, editor->syntax_line_buffer, length,
-                &state.plugin_state, editor->syntax_spans,
-                sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]),
-                &ignored);
-        } else {
-            (void)tedit_syntax_tokenize(
-                &editor->syntax, editor->syntax_line_buffer, length,
-                &state, editor->syntax_spans,
-                sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]));
+    while (editor->syntax_valid_lines <= block) {
+        size_t checkpoint = editor->syntax_valid_lines;
+        state = editor->syntax_states[checkpoint - 1U];
+        offset = tedit_document_line_start(&editor->document, (checkpoint - 1U) * step);
+        for (current = 0U; current < step; current++) {
+            if (!tedit_editor_ui_syntax_lex(editor, &offset, &state, false)) return false;
         }
-        editor->syntax_states[current + 1U] = state;
-        editor->syntax_valid_lines = current + 2U;
+        editor->syntax_states[checkpoint] = state;
+        editor->syntax_valid_lines = checkpoint + 1U;
     }
-    if (!tedit_editor_ui_syntax_copy_line(editor, line, &length)) return false;
-    {
-        TeditSyntaxState state = editor->syntax_states[line];
-        if (editor->syntax_plugin != NULL) {
-            if (!tedit_syntax_plugin_tokenize(
-                    editor->syntax_plugin, editor->syntax_line_buffer, length,
-                    &state.plugin_state, editor->syntax_spans,
-                    sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]),
-                    &editor->syntax_span_count)) {
-                editor->syntax_span_count = 0U;
-            }
-        } else {
-            editor->syntax_span_count = tedit_syntax_tokenize(
-                &editor->syntax, editor->syntax_line_buffer, length, &state,
-                editor->syntax_spans,
-                sizeof(editor->syntax_spans) / sizeof(editor->syntax_spans[0]));
-        }
+    start = block * step;
+    state = editor->syntax_states[block];
+    if (editor->syntax_cursor_line != SIZE_MAX && editor->syntax_cursor_line > start &&
+        editor->syntax_cursor_line <= line) {
+        start = editor->syntax_cursor_line;
+        state = editor->syntax_cursor_state;
     }
-    return true;
+    offset = tedit_document_line_start(&editor->document, start);
+    for (current = start; current < line; current++) {
+        if (!tedit_editor_ui_syntax_lex(editor, &offset, &state, false)) return false;
+    }
+    editor->syntax_cursor_line = line;
+    editor->syntax_cursor_state = state;
+    return tedit_editor_ui_syntax_lex(editor, &offset, &state, true);
 }
 
 static int tedit_editor_ui_digits(size_t value) {
@@ -155,110 +209,70 @@ static bool tedit_editor_ui_selected(const TeditEditor *editor, size_t start, si
     return start < high && end > low;
 }
 
-static bool tedit_editor_ui_line_grapheme(
-    const TeditEditor *editor, size_t position, size_t end, size_t visual,
-    uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], uint8_t *first,
-    size_t *next, size_t *width) {
-    size_t available, copied;
-    if (!tedit_document_byte_at(&editor->document, position, first)) return false;
-    if (*first == (uint8_t)'\t') {
-        *next = 1U;
-        *width = editor->tab_width - visual % editor->tab_width;
-        return true;
-    }
-    available = end - position;
-    if (available > TEDIT_EDITOR_GRAPHEME_CAPACITY) {
-        available = TEDIT_EDITOR_GRAPHEME_CAPACITY;
-    }
-    copied = tedit_document_copy(&editor->document, position, buffer, available);
-    *next = tedit_utf8_next_grapheme(buffer, copied, 0U);
-    if (*next == 0U || *next > copied) *next = 1U;
-    *width = (size_t)tedit_utf8_grapheme_width(buffer, *next);
-    return true;
-}
-
 static size_t tedit_editor_ui_wrap_rows(const TeditEditor *editor,
                                          size_t line, int columns) {
-    size_t position, end, visual = 0U, segment_column = 0U, count = 1U;
-    if (columns < 1) return 1U;
-    position = tedit_document_line_start(&editor->document, line);
-    end = tedit_document_line_end(&editor->document, line);
-    while (position < end) {
-        uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-        size_t next, width, display_width;
-        if (!tedit_editor_ui_line_grapheme(
-                editor, position, end, visual, buffer, &first, &next,
-                &width)) {
-            break;
-        }
-        display_width = width > (size_t)columns ? (size_t)columns : width;
-        if (segment_column > 0U &&
-            display_width > (size_t)columns - segment_column) {
-            count++;
-            segment_column = 0U;
-        }
-        segment_column += display_width;
-        visual += width;
-        position += next;
-    }
-    return count;
+    return tedit_editor_wrap_rows(editor, line, columns > 0 ? (size_t)columns : 1U);
 }
 
 static void tedit_editor_ui_line_segment_start(
     const TeditEditor *editor, size_t line, int columns, size_t wanted_segment,
     size_t *position_out, size_t *visual_out) {
-    size_t position, end, visual = 0U, segment = 0U, segment_column = 0U;
-    position = tedit_document_line_start(&editor->document, line);
-    end = tedit_document_line_end(&editor->document, line);
-    while (position < end && segment < wanted_segment) {
-        uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-        size_t next, width, display_width;
-        if (!tedit_editor_ui_line_grapheme(
-                editor, position, end, visual, buffer, &first, &next,
-                &width)) {
-            break;
-        }
-        display_width = width > (size_t)columns ? (size_t)columns : width;
-        if (segment_column > 0U &&
-            display_width > (size_t)columns - segment_column) {
-            segment++;
-            segment_column = 0U;
-            continue;
-        }
-        segment_column += display_width;
-        visual += width;
-        position += next;
-    }
-    *position_out = position;
-    *visual_out = visual;
+    tedit_editor_wrap_row_start(editor, line, columns > 0 ? (size_t)columns : 1U,
+                                 wanted_segment, position_out, visual_out);
 }
 
 static size_t tedit_editor_ui_offset_segment(const TeditEditor *editor,
                                                size_t line, size_t offset,
                                                int columns) {
-    size_t position, end, visual = 0U, segment = 0U, segment_column = 0U;
-    position = tedit_document_line_start(&editor->document, line);
-    end = tedit_document_line_end(&editor->document, line);
-    while (position < end && position < offset) {
-        uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-        size_t next, width, display_width;
-        if (!tedit_editor_ui_line_grapheme(
-                editor, position, end, visual, buffer, &first, &next,
-                &width)) {
-            break;
+    return tedit_editor_wrap_row_of(editor, line, offset,
+                                     columns > 0 ? (size_t)columns : 1U);
+}
+
+/*
+ * Draws one grapheme at x, leaving out its first skip columns (scrolled past
+ * the left edge).  Tabs become spaces; control characters and invalid bytes
+ * become their visible placeholder, so file content never reaches the
+ * terminal raw; a wide character cut by the left edge shows '<' in the cells
+ * that remain.  Returns the columns drawn, or -1 when the grapheme does not
+ * fit before right.
+ */
+static int tedit_editor_ui_draw_grapheme(
+    TeditRenderer *renderer, int x, int y, int right, const uint8_t *buffer,
+    size_t length, size_t width, size_t skip, uint32_t foreground,
+    uint8_t attributes) {
+    char placeholder[TEDIT_EDITOR_PLACEHOLDER_CAPACITY];
+    size_t placeholder_width, cell;
+    int start = x;
+    if (buffer[0] == (uint8_t)'\t') {
+        for (cell = skip; cell < width && x < right; cell++) {
+            tedit_renderer_put(renderer, x++, y, ' ', foreground,
+                                TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
         }
-        display_width = width > (size_t)columns ? (size_t)columns : width;
-        if (segment_column > 0U &&
-            display_width > (size_t)columns - segment_column) {
-            segment++;
-            segment_column = 0U;
-            continue;
-        }
-        segment_column += display_width;
-        visual += width;
-        position += next;
+        return x - start;
     }
-    return segment;
+    placeholder_width = tedit_editor_control_placeholder(buffer, length, placeholder);
+    if (placeholder_width > 0U) {
+        for (cell = skip; cell < placeholder_width && x < right; cell++) {
+            tedit_renderer_put(renderer, x++, y, (uint32_t)(uint8_t)placeholder[cell],
+                                foreground == TEDIT_EDITOR_COLOR_YELLOW ?
+                                foreground : TEDIT_EDITOR_COLOR_CONTROL,
+                                TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
+        }
+        return x - start;
+    }
+    if (skip > 0U) {
+        for (cell = skip; cell < width && x < right; cell++) {
+            tedit_renderer_put(renderer, x++, y, '<', TEDIT_EDITOR_COLOR_MUTED,
+                                TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
+        }
+        return x - start;
+    }
+    if (width > (size_t)(right - x) ||
+        !tedit_renderer_put_utf8(renderer, x, y, buffer, length, (int)width,
+                                  foreground, TEDIT_EDITOR_COLOR_PANEL_BG, attributes)) {
+        return -1;
+    }
+    return (int)width;
 }
 
 static bool tedit_editor_ui_wrap_row_location(
@@ -431,6 +445,8 @@ static bool tedit_editor_ui_render_text(
     size_t bracket_at = 0U, bracket_match = 0U;
     bool bracket_found = tedit_editor_matching_bracket(
         editor, &bracket_at, &bracket_match);
+    /* Up/Down follow the displayed rows, so they need the wrap width. */
+    editor->wrap_columns = columns > 0 ? (size_t)columns : 0U;
     if (!editor->viewport_detached) {
         tedit_editor_ui_keep_cursor_visible(editor, rows, columns);
     } else {
@@ -473,24 +489,20 @@ static bool tedit_editor_ui_render_text(
         end = tedit_document_line_end(&editor->document, line);
         (void)tedit_editor_ui_syntax_prepare(editor, line);
         while (position < end && x < right) {
-            uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
-            size_t available = end - position, copied, next, width;
+            uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
+            size_t next, width, skip = 0U;
             uint8_t attributes;
             uint32_t foreground = TEDIT_EDITOR_COLOR_TEXT;
             bool matching_bracket;
-            if (!tedit_document_byte_at(&editor->document, position, &first)) break;
-            if (first == (uint8_t)'\t') {
-                width = editor->tab_width - visual % editor->tab_width; next = 1U;
-            } else {
-                if (available > sizeof(buffer)) available = sizeof(buffer);
-                copied = tedit_document_copy(&editor->document, position, buffer, available);
-                next = tedit_utf8_next_grapheme(buffer, copied, 0U);
-                if (next == 0U || next > copied) next = 1U;
-                width = (size_t)tedit_utf8_grapheme_width(buffer, next);
-            }
+            int drawn;
+            if (!tedit_editor_grapheme_at(editor, position, end, visual, buffer,
+                                           &next, &width)) break;
             if (visual + width <= editor->scroll_column) {
                 visual += width; position += next; continue;
             }
+            /* Partly scrolled out: draw only the visible columns so later
+             * text keeps the same columns mouse mapping uses. */
+            if (visual < editor->scroll_column) skip = editor->scroll_column - visual;
             attributes = tedit_editor_ui_selected(editor, position, position + next) ?
                          (uint8_t)(TEDIT_ATTR_REVERSE | TEDIT_ATTR_UNDERLINE) : TEDIT_ATTR_NONE;
             matching_bracket = bracket_found &&
@@ -514,21 +526,10 @@ static bool tedit_editor_ui_render_text(
             if (position == editor->cursor) {
                 *cursor_x = x; *cursor_y = top + row; cursor_found = true;
             }
-            if (first == (uint8_t)'\t') {
-                size_t cell;
-                for (cell = 0U; cell < width && x < right; cell++) {
-                    tedit_renderer_put(renderer, x++, top + row, ' ',
-                                        foreground, TEDIT_EDITOR_COLOR_PANEL_BG,
-                                        attributes);
-                }
-            } else if (x + (int)width <= right) {
-                (void)tedit_renderer_put_utf8(renderer, x, top + row, buffer, next, (int)width,
-                                               foreground,
-                                               TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
-                x += (int)width;
-            } else {
-                break;
-            }
+            drawn = tedit_editor_ui_draw_grapheme(renderer, x, top + row, right, buffer, next,
+                                                   width, skip, foreground, attributes);
+            if (drawn < 0) break;
+            x += drawn;
             visual += width; position += next;
         }
         if (editor->cursor == end) {
@@ -613,14 +614,14 @@ static bool tedit_editor_ui_render_wrapped_text(
                 syntax_index++;
             }
             while (position < end) {
-                uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY], first;
+                uint8_t buffer[TEDIT_EDITOR_GRAPHEME_CAPACITY];
                 size_t next, width, display_width;
                 uint8_t attributes;
                 uint32_t foreground = TEDIT_EDITOR_COLOR_TEXT;
                 bool matching_bracket;
-                if (!tedit_editor_ui_line_grapheme(
-                        editor, position, end, visual, buffer, &first, &next,
-                        &width)) {
+                int drawn;
+                if (!tedit_editor_grapheme_at(editor, position, end, visual,
+                                               buffer, &next, &width)) {
                     break;
                 }
                 display_width = width > (size_t)columns ?
@@ -662,21 +663,11 @@ static bool tedit_editor_ui_render_wrapped_text(
                     *cursor_y = top + row;
                     cursor_found = true;
                 }
-                if (first == (uint8_t)'\t') {
-                    size_t cell;
-                    for (cell = 0U; cell < display_width && x < right; cell++) {
-                        tedit_renderer_put(
-                            renderer, x++, top + row, ' ', foreground,
-                            TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
-                    }
-                } else if (x + (int)width <= right) {
-                    (void)tedit_renderer_put_utf8(
-                        renderer, x, top + row, buffer, next, (int)width,
-                        foreground, TEDIT_EDITOR_COLOR_PANEL_BG, attributes);
-                    x += (int)width;
-                } else {
-                    break;
-                }
+                drawn = tedit_editor_ui_draw_grapheme(
+                    renderer, x, top + row, right, buffer, next, width, 0U,
+                    foreground, attributes);
+                if (drawn < 0) break;
+                x += drawn;
                 visual += width;
                 position += next;
             }
@@ -1067,7 +1058,7 @@ static void tedit_editor_ui_render_modal(TeditEditor *editor, TeditRenderer *ren
         break;
     case TEDIT_EDITOR_MODAL_FILE_CONFLICT:
         description = "The file changed outside TEDIT. Choose how to resolve the conflict.";
-        footer = "O: overwrite  R: reload";
+        footer = "Enter/A: save as  O: overwrite  R: reload";
         break;
     case TEDIT_EDITOR_MODAL_ENCODING_SAVE_ERROR:
         description = "New characters cannot be represented in the original encoding.";
@@ -1564,9 +1555,14 @@ static TeditAction tedit_editor_ui_cancel_modal(TeditEditor *editor) {
     if (editor->modal == TEDIT_EDITOR_MODAL_CLOSE_DIRTY) {
         return ACTION_CLOSE_TAB_CANCEL;
     }
-    if (editor->modal == TEDIT_EDITOR_MODAL_FILE_CONFLICT) {
+    if (editor->modal == TEDIT_EDITOR_MODAL_FILE_CONFLICT ||
+        editor->modal == TEDIT_EDITOR_MODAL_ENCODING_SAVE_ERROR) {
+        /* These dialogs belong to a save that may be part of closing a tab or
+         * quitting; cancelling them must abandon that pending close too. */
         editor->has_pending_file = false;
         editor->pending_encoding[0] = '\0';
+        editor->modal = TEDIT_EDITOR_MODAL_NONE;
+        return ACTION_CLOSE_TAB_CANCEL;
     }
     editor->modal = TEDIT_EDITOR_MODAL_NONE;
     return ACTION_NONE;
@@ -1658,16 +1654,19 @@ static TeditAction tedit_editor_ui_modal_action(TeditUi *ui, TeditEditor *editor
         return ACTION_NONE;
     }
     if (editor->modal == TEDIT_EDITOR_MODAL_FILE_CONFLICT) {
-        if (event->key == TEDIT_KEY_ENTER ||
-            (event->key == TEDIT_KEY_PRINTABLE && (event->byte == 'o' || event->byte == 'O'))) {
+        /* Overwrite discards the disk version and Reload discards the edits,
+         * so only an explicit key chooses them; Enter picks Save As, which
+         * keeps both. */
+        if (event->key == TEDIT_KEY_PRINTABLE && (event->byte == 'o' || event->byte == 'O')) {
             return ACTION_EDITOR_OVERWRITE;
         }
         if (event->key == TEDIT_KEY_PRINTABLE &&
             (event->byte == 'r' || event->byte == 'R')) {
             return ACTION_EDITOR_RELOAD;
         }
-        if (event->key == TEDIT_KEY_PRINTABLE &&
-            (event->byte == 'a' || event->byte == 'A')) {
+        if (event->key == TEDIT_KEY_ENTER ||
+            (event->key == TEDIT_KEY_PRINTABLE &&
+             (event->byte == 'a' || event->byte == 'A'))) {
             return ACTION_EDITOR_SAVE_AS;
         }
         return ACTION_NONE;
@@ -1901,13 +1900,19 @@ static bool tedit_editor_ui_key_reveals_cursor(
 TeditAction tedit_editor_ui_input_action(TeditUi *ui, TeditEditor *editor,
                                            const TeditInputEvent *event) {
     if (ui == NULL || editor == NULL || event == NULL) return ACTION_NONE;
+    /* A CR that ended one bracketed paste must not swallow a later LF. */
+    if (event->type != TEDIT_INPUT_KEY || event->key != TEDIT_KEY_PASTE) {
+        editor->paste_pending_cr = false;
+    }
     if (ui->new_tab_menu_open) return tedit_ui_new_tab_menu_action(ui, event);
     if (event->type == TEDIT_INPUT_MOUSE) {
         int panel_height = tedit_editor_ui_diagnostic_panel_height(
             editor, ui->layout.terminal);
         int panel_y = ui->layout.terminal.y + ui->layout.terminal.height -
                       panel_height;
-        if (event->mouse_wheel &&
+        /* Switching tabs under an open dialog would leave its pending
+         * close/quit attached to whichever tab is shown next. */
+        if (event->mouse_wheel && editor->modal == TEDIT_EDITOR_MODAL_NONE &&
             tedit_ui_hit(&ui->layout.tab_bar,
                           event->mouse_x, event->mouse_y)) {
             return event->mouse_button == 0 ?
@@ -2286,6 +2291,7 @@ TeditAction tedit_editor_ui_input_action(TeditUi *ui, TeditEditor *editor,
         }
     }
     if (event->key == TEDIT_KEY_PRINTABLE || event->key == TEDIT_KEY_PASTE) {
+        editor->pending_input_paste = event->key == TEDIT_KEY_PASTE;
         editor->pending_input_length =
             event->text_length > 0U ? event->text_length : 1U;
         if (editor->pending_input_length > sizeof(editor->pending_input)) {

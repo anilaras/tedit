@@ -239,6 +239,177 @@ static bool test_app_editor_default(void) {
            WEXITSTATUS(status) == 0;
 }
 
+static bool test_app_spawn_pty(int *master_out, pid_t *child_out) {
+    struct winsize size = { .ws_row = 24U, .ws_col = 80U };
+    char *slave_name;
+    pid_t child;
+    int master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0) {
+        if (master >= 0) (void)close(master);
+        return false;
+    }
+    slave_name = ptsname(master);
+    if (slave_name == NULL || ioctl(master, TIOCSWINSZ, &size) != 0) {
+        (void)close(master);
+        return false;
+    }
+    child = fork();
+    if (child < 0) {
+        (void)close(master);
+        return false;
+    }
+    if (child == 0) {
+        int slave;
+        if (setsid() < 0) _exit(2);
+        slave = open(slave_name, O_RDWR);
+        if (slave < 0 || dup2(slave, STDIN_FILENO) < 0 ||
+            dup2(slave, STDOUT_FILENO) < 0 || dup2(slave, STDERR_FILENO) < 0) {
+            _exit(2);
+        }
+        if (slave > STDERR_FILENO) (void)close(slave);
+        (void)close(master);
+        _exit(tedit_app_run(NULL));
+    }
+    *master_out = master;
+    *child_out = child;
+    return true;
+}
+
+/*
+ * The renderer only redraws changed cells, so text has to be checked on a
+ * reconstructed screen.  Only absolute cursor positioning matters for that;
+ * every non-ASCII character is recorded as '?'.
+ */
+typedef struct TestAppScreen {
+    char rows[24][81];
+    int x, y, state, parameters[2], parameter_count;
+} TestAppScreen;
+
+static TestAppScreen test_app_screen;
+
+static void test_app_screen_reset(void) {
+    int row;
+    memset(&test_app_screen, 0, sizeof(test_app_screen));
+    for (row = 0; row < 24; row++) memset(test_app_screen.rows[row], ' ', 80U);
+}
+
+static void test_app_screen_feed(const uint8_t *data, size_t length) {
+    TestAppScreen *screen = &test_app_screen;
+    size_t index;
+    for (index = 0U; index < length; index++) {
+        uint8_t byte = data[index];
+        if (screen->state == 1) {
+            screen->state = byte == (uint8_t)'[' ? 2 : 0;
+            screen->parameters[0] = screen->parameters[1] = 0;
+            screen->parameter_count = 0;
+        } else if (screen->state == 2) {
+            if (byte >= (uint8_t)'0' && byte <= (uint8_t)'9') {
+                int *value = &screen->parameters[screen->parameter_count];
+                if (*value < 1000) *value = *value * 10 + (byte - (uint8_t)'0');
+            } else if (byte == (uint8_t)';') {
+                if (screen->parameter_count < 1) screen->parameter_count++;
+            } else if (byte >= 0x40U && byte <= 0x7eU) {
+                if (byte == (uint8_t)'H') {
+                    screen->y = screen->parameters[0] > 0 ? screen->parameters[0] - 1 : 0;
+                    screen->x = screen->parameters[1] > 0 ? screen->parameters[1] - 1 : 0;
+                }
+                screen->state = 0;
+            }
+        } else if (byte == 0x1bU) {
+            screen->state = 1;
+        } else if (byte >= 0x20U && byte != 0x7fU && (byte & 0xc0U) != 0x80U) {
+            if (screen->y >= 0 && screen->y < 24 && screen->x >= 0 && screen->x < 80) {
+                screen->rows[screen->y][screen->x] = byte < 0x80U ? (char)byte : '?';
+            }
+            screen->x++;
+        }
+    }
+}
+
+static bool test_app_screen_contains(const char *needle) {
+    int row;
+    for (row = 0; row < 24; row++) {
+        if (strstr(test_app_screen.rows[row], needle) != NULL) return true;
+    }
+    return false;
+}
+
+/*
+ * Reads screen output for up to timeout_ms.  Returns true once needle is on
+ * the screen, or after the full wait when needle is NULL (used to let queued
+ * keys be processed).
+ */
+static bool test_app_pty_expect(int master, const char *needle, int timeout_ms) {
+    uint8_t raw[4096];
+    struct pollfd descriptor = { .fd = master, .events = POLLIN, .revents = 0 };
+    int waited;
+    for (waited = 0; waited < timeout_ms; waited += 20) {
+        descriptor.revents = 0;
+        if (poll(&descriptor, 1U, 20) > 0 && (descriptor.revents & POLLIN) != 0) {
+            ssize_t count = read(master, raw, sizeof(raw));
+            if (count > 0) {
+                test_app_screen_feed(raw, (size_t)count);
+                if (needle != NULL && test_app_screen_contains(needle)) return true;
+            }
+        }
+    }
+    return needle == NULL;
+}
+
+static bool test_app_pty_send(int master, const char *keys, const char *needle) {
+    size_t length = strlen(keys);
+    return write(master, keys, length) == (ssize_t)length &&
+           test_app_pty_expect(master, needle, needle != NULL ? 2000 : 300);
+}
+
+static bool test_app_finish_child(pid_t child, int master, bool *exited_early) {
+    int status = 0, attempt;
+    pid_t waited = waitpid(child, &status, WNOHANG);
+    bool exited = waited == child;
+    *exited_early = exited;
+    if (!exited) {
+        /* Quit, discarding whatever is still unsaved. */
+        (void)test_app_pty_send(master, "\x11", "Unsaved Changes");
+        (void)test_app_pty_send(master, "d", NULL);
+    }
+    for (attempt = 0; attempt < 100 && !exited; attempt++) {
+        waited = waitpid(child, &status, WNOHANG);
+        if (waited == child) exited = true;
+        else (void)test_app_pty_expect(master, NULL, 20);
+    }
+    if (!exited) {
+        (void)kill(child, SIGKILL);
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
+    (void)close(master);
+    return exited && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+/*
+ * Cancelling the file browser opened by "Save" in the quit prompt must cancel
+ * the quit.  It used to stay armed, so discarding an unrelated tab later
+ * resumed the quit and the next Discard exited the application.
+ */
+static bool test_app_quit_cancel_through_browser(void) {
+    int master;
+    pid_t child;
+    bool exited_early = true, steps;
+    test_app_screen_reset();
+    if (!test_app_spawn_pty(&master, &child)) return false;
+    steps = test_app_pty_expect(master, "Text 1", 2000) &&
+            test_app_pty_send(master, "x", NULL) &&
+            test_app_pty_send(master, "\x11", "Unsaved Changes") &&
+            test_app_pty_send(master, "s", "File Browser") &&
+            test_app_pty_send(master, "\x1b", NULL) &&
+            test_app_pty_send(master, "\x0e", "Text 2") &&
+            test_app_pty_send(master, "y", NULL) &&
+            test_app_pty_send(master, "\x17", "Unsaved Changes") &&
+            test_app_pty_send(master, "d", NULL) &&
+            test_app_pty_send(master, "d", NULL);
+    return test_app_finish_child(child, master, &exited_early) && steps && !exited_early;
+}
+
 bool test_app(void) {
     char temporary[] = "/tmp/tedit-app-config-XXXXXX";
     char directory[TEDIT_FILE_PATH_CAPACITY];
@@ -269,7 +440,7 @@ bool test_app(void) {
     }
     ok = test_app_enable_persistent_test_plugin(
              temporary, marker, sizeof(marker)) &&
-         test_app_editor_default();
+         test_app_editor_default() && test_app_quit_cancel_through_browser();
     result = snprintf(
         directory, sizeof(directory), "%s/tedit", temporary);
     if (result >= 0 && (size_t)result < sizeof(directory)) {

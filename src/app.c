@@ -1059,8 +1059,8 @@ static void tedit_app_paste_bytes(TeditApp *app, TeditTab *tab) {
             tedit_ui_set_status(&tab->ui,
                                  "Clipboard bytes queued for transmission.");
         }
-    } else if (!tedit_editor_insert(&tab->editor, app->clipboard.data,
-                                      app->clipboard.length)) {
+    } else if (!tedit_editor_paste(&tab->editor, app->clipboard.data,
+                                     app->clipboard.length)) {
         tedit_editor_set_status(&tab->editor,
                                  "Clipboard data is not valid for this editor.");
     } else {
@@ -1576,7 +1576,10 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
     case ACTION_CLOSE_TAB_CONFIRM: tedit_app_close_tab(app, app->active_tab); break;
     case ACTION_CLOSE_TAB_CANCEL:
         tab->ui.close_confirm_open = false; tab->ui.rename_open = false;
-        if (tab->kind != TEDIT_TAB_SERIAL) tab->editor.modal = TEDIT_EDITOR_MODAL_NONE;
+        if (tab->kind != TEDIT_TAB_SERIAL) {
+            tab->editor.modal = TEDIT_EDITOR_MODAL_NONE;
+            tab->editor.close_after_save = false;
+        }
         app->quit_after_dirty = false;
         break;
     case ACTION_RENAME_TAB:
@@ -1609,10 +1612,13 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
             for (input_index = 0U;
                  input_index < tab->editor.pending_input_length;
                  input_index++) {
-                (void)tedit_editor_input_byte(
-                    &tab->editor, tab->editor.pending_input[input_index]);
+                uint8_t byte = tab->editor.pending_input[input_index];
+                (void)(tab->editor.pending_input_paste ?
+                       tedit_editor_paste_byte(&tab->editor, byte) :
+                       tedit_editor_input_byte(&tab->editor, byte));
             }
             tab->editor.pending_input_length = 0U;
+            tab->editor.pending_input_paste = false;
         }
         break;
     case ACTION_EDITOR_NEWLINE:
@@ -1771,9 +1777,11 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
         (void)tedit_app_save_editor(&tab->editor, false, error, sizeof(error));
         break;
     case ACTION_EDITOR_FIND:
-        tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND,
-                                     tab->editor.search_is_binary ?
-                                     "hex:" : tab->editor.search);
+        {
+            char prompt[TEDIT_EDITOR_INPUT_CAPACITY];
+            tedit_editor_search_prompt(&tab->editor, prompt, sizeof(prompt));
+            tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND, prompt);
+        }
         break;
     case ACTION_EDITOR_FIND_NEXT: (void)tedit_editor_find_next(&tab->editor, false); break;
     case ACTION_EDITOR_REPLACE:
@@ -1794,9 +1802,9 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
                 tab->editor.modal = TEDIT_EDITOR_MODAL_NONE;
                 tab->editor.line_numbers = !tab->editor.line_numbers;
             } else if (strcmp(tab->editor.input, "find") == 0) {
-                tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND,
-                                             tab->editor.search_is_binary ?
-                                             "hex:" : tab->editor.search);
+                char prompt[TEDIT_EDITOR_INPUT_CAPACITY];
+                tedit_editor_search_prompt(&tab->editor, prompt, sizeof(prompt));
+                tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_FIND, prompt);
             } else if (strcmp(tab->editor.input, "goto") == 0) {
                 tedit_app_editor_open_modal(&tab->editor, TEDIT_EDITOR_MODAL_GOTO, "");
             } else if (strcmp(tab->editor.input, "lint") == 0) {
@@ -2172,8 +2180,12 @@ static void tedit_app_action(TeditApp *app, TeditAction action) {
             TeditTab *owner = tedit_app_find_tab_id(
                 app, app->file_browser.owner_tab_id);
             tedit_file_browser_close(&app->file_browser);
+            /* Cancelling a save that was part of closing a tab or quitting
+             * abandons that close; a later save must not complete it. */
+            app->quit_after_dirty = false;
             if (owner != NULL && owner->kind != TEDIT_TAB_SERIAL) {
                 owner->editor.modal = TEDIT_EDITOR_MODAL_NONE;
+                owner->editor.close_after_save = false;
                 owner->editor.pending_encoding[0] = '\0';
                 owner->editor.has_pending_file = false;
                 tedit_editor_set_status(&owner->editor,

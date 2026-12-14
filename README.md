@@ -193,8 +193,9 @@ limited to the current process. If the shared object is rebuilt, replaced, or
 moved, TEDIT does not run it silently; select the file again and approve its
 new identity.
 
-Options `--file`, `--text`, `--device`, `--syntax-definition`, and
-`--syntax-plugin` are repeatable. `--encoding NAME` supplies the encoding for
+Options `--file`, `--text`, `--device` (`-d`), `--syntax-definition`, and
+`--syntax-plugin` are repeatable. `-b`/`--baud` sets the serial baud rate,
+`-h`/`--help` prints usage, and `--version` prints the version. `--encoding NAME` supplies the encoding for
 ambiguous text. `--cursor block|underline` selects the input cursor style.
 OSC52 publication is disabled by default and can be explicitly enabled with
 `--osc52 on`.
@@ -258,6 +259,13 @@ Text and HEX editor controls:
 | `Shift+F6` / `Alt+F6` | Next / previous diagnostic |
 | `Insert` | Insert/overwrite |
 | `Tab` / `Shift+Tab` | Indent/unindent, or switch HEX/ASCII column |
+| Arrows / `PageUp` / `PageDown` | Move; Up/Down and pages follow displayed rows when wrap is on |
+| `Ctrl+P` | Command palette |
+| `F1` | Editor help |
+| `F7` / `F8` / `F9` | Rename tab / previous tab / next tab |
+| `Ctrl+N` / `Ctrl+T` / `Ctrl+W` | New text tab / new serial tab / close tab |
+| `Ctrl+Q` | Quit (prompts for each dirty tab) |
+| `Ctrl+R` | Force a complete redraw |
 
 See [editor behavior](docs/editor.md), [syntax and plugins](docs/syntax.md),
 [controls](docs/controls.md), [architecture](docs/architecture.md), and
@@ -280,7 +288,8 @@ directories from exhausting memory.
 Text files preserve their original BOM, encoding, and line endings. If a new
 character cannot be represented in the original legacy encoding, saving stops
 and offers UTF-8 conversion, Save As, or Cancel. If the file changed outside
-TEDIT, saving offers Overwrite, Reload, Save As, or Cancel. Opening the same
+TEDIT, saving offers Overwrite, Reload, Save As (the `Enter` default), or
+Cancel. Opening the same
 canonical file twice selects its existing tab.
 
 Copy/paste always works through TEDIT's internal clipboard. When installed,
@@ -288,7 +297,8 @@ Copy/paste always works through TEDIT's internal clipboard. When installed,
 directly without a shell and integrated into the `poll()` loop. If none is
 available or a helper fails, the internal clipboard remains usable.
 `--osc52 on` additionally publishes copies up to 4 KiB through OSC52; TEDIT
-does not query or accept clipboard data over OSC52.
+does not query or accept clipboard data over OSC52. Text pasted into a
+text tab takes the document's line-ending style; HEX tabs paste exact bytes.
 
 ## Safety notes
 
