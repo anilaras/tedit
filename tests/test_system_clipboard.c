@@ -1,5 +1,7 @@
 #include "tedit/system_clipboard.h"
+#include "tedit/terminal.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <stdbool.h>
@@ -8,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 bool test_system_clipboard(void);
@@ -58,6 +61,76 @@ static TeditClipboardProcessResult clipboard_test_wait(
     return TEDIT_CLIPBOARD_PROCESS_FAILED;
 }
 
+/*
+ * Starts paste with the test's own stdin holding bytes and stderr on a pipe.
+ * The helper must see /dev/null on stdin (its `cat` adds nothing) and its
+ * stderr must not reach ours.
+ */
+static bool clipboard_test_isolated_paste(TeditSystemClipboard *clipboard) {
+    int input[2] = { -1, -1 }, errors[2] = { -1, -1 };
+    int saved_input = dup(STDIN_FILENO), saved_error = dup(STDERR_FILENO);
+    bool started = false, quiet = false;
+    char noise[16];
+    if (saved_input < 0 || saved_error < 0 || pipe(input) != 0 || pipe(errors) != 0 ||
+        write(input[1], "leak", 4U) != 4 || close(input[1]) != 0) goto done;
+    input[1] = -1;
+    if (dup2(input[0], STDIN_FILENO) < 0 || dup2(errors[1], STDERR_FILENO) < 0) goto done;
+    started = tedit_system_clipboard_start_paste(clipboard);
+done:
+    if (saved_input >= 0) { (void)dup2(saved_input, STDIN_FILENO); (void)close(saved_input); }
+    if (saved_error >= 0) { (void)dup2(saved_error, STDERR_FILENO); (void)close(saved_error); }
+    if (input[0] >= 0) (void)close(input[0]);
+    if (input[1] >= 0) (void)close(input[1]);
+    if (errors[1] >= 0) (void)close(errors[1]);
+    if (started && clipboard_test_wait(clipboard) == TEDIT_CLIPBOARD_PROCESS_COMPLETE && errors[0] >= 0) {
+        /* All writers are gone once the helper exited: EOF means no noise. */
+        quiet = read(errors[0], noise, sizeof(noise)) == 0;
+    }
+    if (errors[0] >= 0) (void)close(errors[0]);
+    return quiet;
+}
+
+/*
+ * A copy helper that exits without reading must fail the copy and must not
+ * kill TEDIT.  Runs in a child so a SIGPIPE death is observable.
+ * use_handlers == false: default SIGPIPE; POLLERR/POLLHUP must stop writing.
+ * use_handlers == true: TEDIT's handlers (SIGPIPE ignored); a stale POLLOUT
+ * write must fail with EPIPE instead.
+ */
+static bool clipboard_test_early_exit(bool use_handlers) {
+    pid_t child;
+    int status;
+    (void)fflush(stdout); (void)fflush(stderr);
+    child = fork();
+    if (child < 0) return false;
+    if (child == 0) {
+        enum { LARGE = 1024 * 1024 };
+        TeditSystemClipboard clipboard;
+        uint8_t *large = calloc(1U, LARGE);
+        short revents = 0;
+        unsigned attempts;
+        if (use_handlers) tedit_terminal_install_signal_handlers();
+        tedit_system_clipboard_init(&clipboard, LARGE);
+        if (large == NULL || !tedit_system_clipboard_start_copy(&clipboard, large, LARGE, false)) _exit(2);
+        for (attempts = 0U; attempts < 500U && (revents & (POLLERR | POLLHUP)) == 0; attempts++) {
+            struct pollfd descriptor = { .fd = clipboard.fd, .events = POLLOUT, .revents = 0 };
+            (void)poll(NULL, 0U, 10);
+            (void)poll(&descriptor, 1U, 0);
+            revents = descriptor.revents;
+        }
+        if ((revents & (POLLERR | POLLHUP)) == 0) _exit(3);
+        if (tedit_system_clipboard_process(&clipboard, use_handlers ? POLLOUT : revents) !=
+            TEDIT_CLIPBOARD_PROCESS_FAILED) _exit(4);
+        tedit_system_clipboard_destroy(&clipboard);
+        free(large);
+        _exit(0);
+    }
+    while (waitpid(child, &status, 0) < 0) {
+        if (errno != EINTR) return false;
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 bool test_system_clipboard(void) {
     char directory[] = "/tmp/tedit-clipboard-test-XXXXXX";
     char copy_program[4096] = { 0 }, paste_program[4096] = { 0 };
@@ -89,7 +162,8 @@ bool test_system_clipboard(void) {
     if (result < 0 || (size_t)result >= sizeof(copy_script) ||
         !clipboard_test_script(copy_program, copy_script) ||
         !clipboard_test_script(paste_program,
-                               "#!/bin/sh\nprintf 'external bytes'\n") ||
+                               "#!/bin/sh\nprintf 'external bytes'\n/bin/cat\n"
+                               "printf 'helper noise' >&2\n") ||
         setenv("PATH", directory, 1) != 0 ||
         setenv("WAYLAND_DISPLAY", "tedit-test", 1) != 0 ||
         unsetenv("DISPLAY") != 0) goto done;
@@ -112,8 +186,7 @@ bool test_system_clipboard(void) {
             tedit_system_clipboard_destroy(&clipboard); goto done;
         }
     }
-    if (!tedit_system_clipboard_start_paste(&clipboard) ||
-        clipboard_test_wait(&clipboard) != TEDIT_CLIPBOARD_PROCESS_COMPLETE) {
+    if (!clipboard_test_isolated_paste(&clipboard)) {
         tedit_system_clipboard_destroy(&clipboard); goto done;
     }
     result_data = tedit_system_clipboard_data(&clipboard, &result_length);
@@ -122,6 +195,10 @@ bool test_system_clipboard(void) {
         tedit_system_clipboard_destroy(&clipboard); goto done;
     }
     tedit_system_clipboard_destroy(&clipboard);
+    /* Copy helper that exits immediately while a large copy is pending. */
+    if (unlink(copy_program) != 0 ||
+        !clipboard_test_script(copy_program, "#!/bin/sh\nexit 0\n") ||
+        !clipboard_test_early_exit(false) || !clipboard_test_early_exit(true)) goto done;
     ok = true;
 done:
     if (saved_path != NULL) (void)setenv("PATH", saved_path, 1);

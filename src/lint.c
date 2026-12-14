@@ -394,9 +394,18 @@ static void tedit_lint_child(TeditLintJob *job, TeditSyntaxFlavor flavor,
     char no_cache[] = "--no-cache";
     char *arguments[10];
     size_t count = 0U;
-    if (dup2(write_fd, STDOUT_FILENO) < 0 ||
+    /* The linter must never read the raw terminal; it inherits a default
+     * SIGPIPE disposition and signal mask like any other program. */
+    int null_fd = open("/dev/null", O_RDONLY | O_NOCTTY);
+    sigset_t empty;
+    (void)signal(SIGPIPE, SIG_DFL);
+    (void)sigemptyset(&empty);
+    (void)sigprocmask(SIG_SETMASK, &empty, NULL);
+    if (null_fd < 0 || dup2(null_fd, STDIN_FILENO) < 0 ||
+        dup2(write_fd, STDOUT_FILENO) < 0 ||
         dup2(write_fd, STDERR_FILENO) < 0) _exit(126);
-    (void)close(write_fd);
+    if (null_fd > STDERR_FILENO) (void)close(null_fd);
+    if (write_fd > STDERR_FILENO) (void)close(write_fd);
     arguments[count++] = job->tool;
     if (flavor == TEDIT_SYNTAX_C || flavor == TEDIT_SYNTAX_CPP) {
         arguments[count++] = syntax_only;
@@ -446,6 +455,15 @@ bool tedit_lint_start(TeditLintJob *job, const TeditDocument *document,
     (void)snprintf(job->tool, sizeof(job->tool), "%s", tool);
     if (!tedit_lint_snapshot(job, document, error, error_capacity) ||
         pipe(pipes) != 0) {
+        pipes[0] = -1; pipes[1] = -1;
+    } else if (fcntl(pipes[0], F_SETFD, FD_CLOEXEC) != 0 ||
+               fcntl(pipes[1], F_SETFD, FD_CLOEXEC) != 0) {
+        /* Close-on-exec keeps this pipe out of later helpers such as a
+         * long-lived clipboard daemon. */
+        (void)close(pipes[0]); (void)close(pipes[1]);
+        pipes[0] = -1; pipes[1] = -1;
+    }
+    if (pipes[0] < 0) {
         tedit_lint_close_runtime(job, false);
         if (error != NULL && error_capacity > 0U && error[0] == '\0') {
             tedit_lint_error(error, error_capacity, "Cannot start lint output pipe.");
