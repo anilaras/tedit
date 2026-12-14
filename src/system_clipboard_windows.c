@@ -7,6 +7,15 @@
 static UINT tedit_windows_binary_format(void) {
     return RegisterClipboardFormatW(L"TEDIT.Binary.v1");
 }
+/* Another application may hold the clipboard briefly (clipboard managers, remote desktop).
+ * Retry for at most about 100 ms before reporting failure. */
+static bool tedit_windows_open_clipboard(void) {
+    for (unsigned attempt = 0U; attempt < 10U; attempt++) {
+        if (OpenClipboard(GetConsoleWindow())) return true;
+        if (attempt < 9U) Sleep(10U);
+    }
+    return false;
+}
 void tedit_system_clipboard_init(TeditSystemClipboard *clipboard, size_t max_bytes) {
     if (clipboard == NULL) return;
     memset(clipboard, 0, sizeof(*clipboard));
@@ -60,7 +69,7 @@ bool tedit_system_clipboard_start_copy(TeditSystemClipboard *clipboard,
         wide[wide_count] = L'\0';
         GlobalUnlock(text_handle);
     }
-    if (!OpenClipboard(GetConsoleWindow())) goto cleanup;
+    if (!tedit_windows_open_clipboard()) goto cleanup;
     if (EmptyClipboard()) {
         if (binary_handle != NULL && SetClipboardData(format, binary_handle) != NULL) {
             binary_handle = NULL; result = true;
@@ -82,7 +91,7 @@ bool tedit_system_clipboard_start_paste(TeditSystemClipboard *clipboard) {
     const void *source;
     SIZE_T size;
     bool result = false;
-    if (clipboard == NULL || !OpenClipboard(GetConsoleWindow())) return false;
+    if (clipboard == NULL || !tedit_windows_open_clipboard()) return false;
     tedit_system_clipboard_clear_result(clipboard);
     if (format != 0U && IsClipboardFormatAvailable(format)) {
         uint64_t length;
