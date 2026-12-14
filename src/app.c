@@ -2499,7 +2499,8 @@ static void tedit_app_process_serial_event(TeditApp *app, size_t tab_index, shor
         }
     }
     if (hangup) {
-        tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, "Serial device disconnected."); app->needs_redraw = true; return;
+        tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, "Serial device disconnected.");
+        app->needs_redraw = true; return;
     }
     if ((revents & POLLOUT) != 0 && !tedit_serial_flush(&tab->serial, error, sizeof(error))) {
         tedit_serial_close(&tab->serial); tedit_ui_set_status(&tab->ui, error); app->needs_redraw = true;
