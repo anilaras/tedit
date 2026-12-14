@@ -88,6 +88,60 @@ manual approval. There is no plugin-directory discovery or wildcard loading.
 Metadata, line size, ABI version, callback result, span count, style, and every
 returned offset/length are validated.
 
+Every load (Trust Once, Always, and auto-load) verifies the approved identity
+on an open descriptor before any plugin code can run. TEDIT opens the plugin's
+directory, opens the file inside it with `O_RDONLY | O_NOFOLLOW | O_CLOEXEC`,
+and compares the descriptor's `fstat()` device/inode/size/mtime with the
+approved identity. The file must be a regular file owned by the current user or
+root. A symlink, a replaced or rebuilt file, or any other change is rejected
+before `dlopen`, so ELF constructors of an unapproved file never run.
+
+- **Linux** (`/proc/self/fd` available): TEDIT loads the verified descriptor
+  itself through `/proc/self/fd/N`, so the file that was checked is the file
+  that is mapped; renaming or replacing the path afterwards has no effect. If
+  the file is writable by its group or by other users, TEDIT first copies the
+  verified descriptor into a private `memfd_create()` file, confirms that the
+  original's identity did not change during the copy (a write by anyone other
+  than the owner or root updates mtime), and loads the private copy. Where a
+  private copy cannot be made, such a file is refused. The descriptor stays
+  open while the plugin is loaded so its `/proc/self/fd` name cannot be reused
+  for a different file.
+- **Other POSIX systems**: `dlopen` must use the canonical path. TEDIT then
+  additionally requires that neither the file nor its directory is writable by
+  group or other users and that the directory is owned by the current user or
+  root, and re-verifies both the open descriptor and the path immediately after
+  `dlopen`, unloading the plugin on any mismatch. The owner of the file or
+  directory (the user or root) is trusted not to swap the file during that
+  window.
+- **Windows**: the native plugin loader is disabled.
+
+After `dlopen`, the open file and the canonical path are checked again and the
+plugin descriptor (ABI version and metadata) is validated before the plugin is
+accepted.
+
+## Terminal input
+
+Local terminal input is decoded by a bounded parser. CSI and SS3 sequences
+always end at their final byte, so unknown keys and terminal replies (device
+attributes, cursor reports, focus events) are discarded as one unknown event
+and never consume or reinterpret later keystrokes. Sequences longer than the
+128-byte buffer are discarded at their final byte. Mouse coordinates are parsed
+with overflow checks and limited to 10000. Input is never dropped: the main
+loop reads only as many bytes as the event queue is guaranteed to hold, and a
+bracketed-paste end marker is recognized wherever read boundaries split it. A
+pending Esc becomes a standalone Escape key once no byte has extended it for
+the 50 ms poll interval, measured with the monotonic clock even while serial
+ports are busy.
+
+## Serial terminal emulation
+
+The serial emulator clamps every CSI parameter to the current grid before
+moving the cursor or editing cells, and clamps saved cursors and scroll regions
+when the grid is resized. CAN and SUB abort a sequence, ESC inside a sequence
+or an unterminated OSC/DCS/APC/PM string starts a new escape, and CSI sequences
+with unsupported private markers, sub-parameters or intermediate bytes are
+ignored rather than executed as their plain form.
+
 ## Terminal restoration
 
 Signal handlers only set flags. Controlled cleanup happens in normal code and

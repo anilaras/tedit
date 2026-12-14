@@ -2,6 +2,7 @@
 #include "tedit/syntax_plugin.h"
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -124,6 +125,112 @@ static bool fake_plugin_tokenize(const uint8_t *line, size_t length, uint64_t *s
     return true;
 }
 
+#if TEDIT_HAVE_DLOPEN
+static bool test_copy_file(const char *source, const char *destination, mode_t mode) {
+    uint8_t buffer[8192];
+    bool ok = true;
+    int input = open(source, O_RDONLY | O_CLOEXEC);
+    int output = open(destination, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (input < 0 || output < 0) ok = false;
+    while (ok) {
+        ssize_t count = read(input, buffer, sizeof(buffer));
+        if (count == 0) break;
+        if (count < 0 || write(output, buffer, (size_t)count) != count) ok = false;
+    }
+    if (output >= 0 && (fchmod(output, mode) != 0 || close(output) != 0)) ok = false;
+    if (input >= 0) (void)close(input);
+    return ok;
+}
+
+static bool test_marker_absent(const char *marker) {
+    struct stat status;
+    return stat(marker, &status) != 0;
+}
+
+/* Plugin identity is verified on the opened file before dlopen() can run plugin code. */
+static bool test_plugin_identity_load(void) {
+    char directory[] = "/tmp/tedit-plugin-load-XXXXXX";
+    char plugin_path[128], moved_path[128], other_path[128], marker[128], error[256];
+    const char *saved_marker = getenv("TEDIT_TEST_PLUGIN_MARKER");
+    char *previous_marker = saved_marker != NULL ? strdup(saved_marker) : NULL;
+    TeditSyntaxPluginIdentity identity, changed;
+    TeditSyntaxPlugin plugin;
+    bool ok = false;
+    if ((saved_marker != NULL && previous_marker == NULL) || mkdtemp(directory) == NULL) {
+        free(previous_marker);
+        return false;
+    }
+    (void)snprintf(plugin_path, sizeof(plugin_path), "%s/fake.so", directory);
+    (void)snprintf(moved_path, sizeof(moved_path), "%s/moved.so", directory);
+    (void)snprintf(marker, sizeof(marker), "%s/marker", directory);
+    (void)snprintf(other_path, sizeof(other_path), "%s/bash.so", directory);
+    memset(&plugin, 0, sizeof(plugin));
+    if (!test_copy_file("build/test-fake-syntax.so", plugin_path, 0755) ||
+        !test_copy_file("build/plugins/tedit-bash-syntax.so", other_path, 0755) ||
+        setenv("TEDIT_TEST_PLUGIN_MARKER", marker, 1) != 0 ||
+        !tedit_syntax_plugin_inspect(plugin_path, &identity, error, sizeof(error))) goto cleanup;
+    /* A stale identity is rejected before the plugin entry point runs. */
+    changed = identity; changed.mtime_nanoseconds++;
+    if (tedit_syntax_plugin_load_identity(&changed, &plugin, error, sizeof(error)) || plugin.loaded ||
+        error[0] == '\0' || !test_marker_absent(marker)) goto cleanup;
+    changed = identity; changed.size++;
+    if (tedit_syntax_plugin_load_identity(&changed, &plugin, error, sizeof(error)) ||
+        !test_marker_absent(marker)) goto cleanup;
+    /* The approved file loads. */
+    if (!tedit_syntax_plugin_load_identity(&identity, &plugin, error, sizeof(error)) || !plugin.loaded ||
+        test_marker_absent(marker)) goto cleanup;
+    tedit_syntax_plugin_unload(&plugin);
+    if (unlink(marker) != 0) goto cleanup;
+    /* Files writable by other users load only from a private copy (Linux) or not at all. */
+    if (chmod(plugin_path, 0777) != 0) goto cleanup;
+#if defined(__linux__)
+    if (!tedit_syntax_plugin_load_identity(&identity, &plugin, error, sizeof(error)) ||
+        test_marker_absent(marker)) goto cleanup;
+    tedit_syntax_plugin_unload(&plugin);
+    if (unlink(marker) != 0) goto cleanup;
+#else
+    if (tedit_syntax_plugin_load_identity(&identity, &plugin, error, sizeof(error)) ||
+        !test_marker_absent(marker)) goto cleanup;
+#endif
+    if (chmod(plugin_path, 0755) != 0) goto cleanup;
+    /* A symlink in place of the approved file is not followed, even to the same inode. */
+    if (rename(plugin_path, moved_path) != 0 || symlink(moved_path, plugin_path) != 0) goto cleanup;
+    if (tedit_syntax_plugin_load_identity(&identity, &plugin, error, sizeof(error)) ||
+        !test_marker_absent(marker)) goto cleanup;
+    /* A replacement file with a different inode is rejected. */
+    if (unlink(plugin_path) != 0 || !test_copy_file(moved_path, plugin_path, 0755) ||
+        tedit_syntax_plugin_load_identity(&identity, &plugin, error, sizeof(error)) ||
+        !test_marker_absent(marker)) goto cleanup;
+    /*
+     * Loading one file twice and unloading one copy must not leave a reused
+     * /proc/self/fd name pointing at it: the next plugin must be itself.
+     */
+    {
+        TeditSyntaxPlugin second, other;
+        memset(&second, 0, sizeof(second)); memset(&other, 0, sizeof(other));
+        if (!tedit_syntax_plugin_load(moved_path, &plugin, error, sizeof(error)) ||
+            !tedit_syntax_plugin_load(moved_path, &second, error, sizeof(error))) {
+            tedit_syntax_plugin_unload(&second); goto cleanup;
+        }
+        tedit_syntax_plugin_unload(&second);
+        if (!tedit_syntax_plugin_load(other_path, &other, error, sizeof(error)) ||
+            strcmp(other.id, "bash") != 0 || strcmp(plugin.id, "fake-native") != 0) {
+            tedit_syntax_plugin_unload(&other); goto cleanup;
+        }
+        tedit_syntax_plugin_unload(&other);
+    }
+    ok = true;
+cleanup:
+    if (plugin.loaded) tedit_syntax_plugin_unload(&plugin);
+    (void)unlink(marker); (void)unlink(plugin_path); (void)unlink(moved_path); (void)unlink(other_path);
+    (void)rmdir(directory);
+    if (previous_marker != NULL) (void)setenv("TEDIT_TEST_PLUGIN_MARKER", previous_marker, 1);
+    else (void)unsetenv("TEDIT_TEST_PLUGIN_MARKER");
+    free(previous_marker);
+    return ok;
+}
+#endif
+
 bool test_syntax(void) {
     TeditSyntaxDefinition definition, loaded;
     TeditSyntaxState state = { 0 };
@@ -186,6 +293,7 @@ bool test_syntax(void) {
         }
         tedit_syntax_plugin_unload(&plugin);
     }
+    if (!test_plugin_identity_load()) return false;
 #endif
     tedit_syntax_builtin_c(&definition);
     count = tedit_syntax_tokenize(&definition, c_line, sizeof(c_line) - 1U,

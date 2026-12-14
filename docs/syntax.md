@@ -82,6 +82,13 @@ replaced plugin is skipped and must be selected and approved again. A plugin
 already loaded from a path cannot be replaced in the running process; restart
 TEDIT before approving a changed build at that same path.
 
+Every load checks the approved identity on the opened file before `dlopen`
+runs any plugin code. The plugin must be owned by the current user or root;
+symlinks are not followed. On Linux, a plugin file that other users can write
+is loaded from a private in-memory copy; on other systems such a file, or a
+plugin in a directory other users can write, is refused. See
+[security](security.md#native-syntax-plugins) for details.
+
 ### Bundled syntax plugins
 
 TEDIT includes optional HTML, JavaScript, and CSS ABI v1 plugins. The HTML

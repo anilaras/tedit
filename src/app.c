@@ -124,8 +124,8 @@ static void tedit_app_load_persistent_plugins(TeditApp *app) {
             return;
         }
         memset(&plugin, 0, sizeof(plugin));
-        if (!tedit_syntax_plugin_load(
-                identity.real_path, &plugin, error, sizeof(error)) ||
+        if (!tedit_syntax_plugin_load_identity(
+                &identity, &plugin, error, sizeof(error)) ||
             !tedit_app_plugin_identity_same(
                 &identity, &plugin.identity)) {
             if (plugin.loaded) tedit_syntax_plugin_unload(&plugin);
@@ -1095,8 +1095,8 @@ static bool tedit_app_finish_syntax_plugin(
         return false;
     }
     memset(&plugin, 0, sizeof(plugin));
-    if (!tedit_syntax_plugin_load(
-            app->pending_plugin_identity.real_path,
+    if (!tedit_syntax_plugin_load_identity(
+            &app->pending_plugin_identity,
             &plugin, error, error_capacity)) {
         return false;
     }
@@ -2419,8 +2419,8 @@ static int tedit_app_run_allocated(TeditApp *app_state,
                 return 1;
             }
             if (!approved) continue;
-            if (!tedit_syntax_plugin_load(
-                    options->syntax_plugins[startup_index],
+            if (!tedit_syntax_plugin_load_identity(
+                    &approved_identity,
                     &app.syntax_plugins[app.syntax_plugin_count],
                     error, sizeof(error)) ||
                 !tedit_app_plugin_identity_same(
