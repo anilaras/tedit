@@ -197,6 +197,48 @@ static bool test_app_recovery_matches(const char *home, const char *expected) {
     return ok && found == 1U;
 }
 
+/* Capture logs: safe open (0600, no symlink, no FIFO) and complete HEX records. */
+static bool test_capture_log(void) {
+    char directory[] = "/tmp/tedit-capture-XXXXXX";
+    char path[256], link_path[256], fifo_path[256], text[16384];
+    uint8_t data[4096];
+    struct stat status;
+    size_t index, tokens = 0U, lines = 0U;
+    ssize_t count;
+    int fd = -1;
+    bool ok = false;
+    if (mkdtemp(directory) == NULL) return false;
+    (void)snprintf(path, sizeof(path), "%s/capture.log", directory);
+    (void)snprintf(link_path, sizeof(link_path), "%s/link.log", directory);
+    (void)snprintf(fifo_path, sizeof(fifo_path), "%s/fifo.log", directory);
+    for (index = 0U; index < sizeof(data); index++) data[index] = (uint8_t)index;
+    if (symlink(path, link_path) != 0 || mkfifo(fifo_path, 0600) != 0 ||
+        tedit_app_capture_log_open(link_path) >= 0 || tedit_app_capture_log_open(fifo_path) >= 0 ||
+        lstat(path, &status) == 0) goto done;
+    fd = tedit_app_capture_log_open(path);
+    if (fd < 0 || fstat(fd, &status) != 0 || (status.st_mode & 0777U) != 0600U ||
+        (fcntl(fd, F_GETFL) & O_NONBLOCK) != 0 ||
+        !tedit_app_capture_log_hex(fd, "RX", data, sizeof(data))) goto done;
+    (void)close(fd);
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) goto done;
+    count = read(fd, text, sizeof(text) - 1U);
+    if (count <= 0) goto done;
+    text[count] = '\0';
+    /* 4096 bytes = 8 lines of "RX " + 512 * "XX " + "\n"; nothing dropped. */
+    for (index = 0U; index < (size_t)count; index++) {
+        if (text[index] == '\n') lines++;
+        if (index > 0U && text[index - 1U] == ' ' && text[index] != '\n') tokens++;
+    }
+    ok = (size_t)count == 8U * 3U + sizeof(data) * 3U + 8U && tokens == sizeof(data) && lines == 8U &&
+         strncmp(text, "RX 00 01 02 ", 12U) == 0 && strstr(text, " FF \n") != NULL;
+done:
+    if (fd >= 0) (void)close(fd);
+    (void)unlink(path); (void)unlink(link_path); (void)unlink(fifo_path);
+    (void)rmdir(directory);
+    return ok;
+}
+
 /* SIGTERM with a dirty tab: recovery copy, restored terminal, report on stderr. */
 static bool test_app_terminate_writes_recovery(void) {
     char home[] = "/tmp/tedit-app-term-XXXXXX";
@@ -329,6 +371,7 @@ cleanup:
     if (first_master >= 0) (void)close(first_master);
     if (second_master >= 0) (void)close(second_master);
     tedit_serial_destroy(&first); tedit_serial_destroy(&second);
+    if (ok && !test_capture_log()) { (void)printf("pty: capture log failed\n"); ok = false; }
     if (ok && !test_app_terminate_writes_recovery()) { (void)printf("pty: SIGTERM recovery failed\n"); ok = false; }
     if (ok && !test_app_hangup_writes_recovery()) { (void)printf("pty: hangup recovery failed\n"); ok = false; }
     if (ok && !test_app_suspend_and_resume()) { (void)printf("pty: SIGTSTP/SIGCONT failed\n"); ok = false; }

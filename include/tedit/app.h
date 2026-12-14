@@ -107,5 +107,9 @@ bool tedit_app_parse_options(int argc, const char *const argv[], TeditAppOptions
                               char *error, size_t error_capacity);
 void tedit_app_print_usage(const char *program, FILE *stream);
 int tedit_app_run(const TeditAppOptions *options);
+/* Serial capture log helpers (also used by tests). The open helper refuses
+ * symlinks, FIFOs/devices, and files owned by other users; returns -1 then. */
+int tedit_app_capture_log_open(const char *path);
+bool tedit_app_capture_log_hex(int fd, const char *direction, const uint8_t *data, size_t length);
 
 #endif
