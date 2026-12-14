@@ -392,6 +392,8 @@ static bool tedit_editor_ui_render_text(
     size_t bracket_at = 0U, bracket_match = 0U;
     bool bracket_found = tedit_editor_matching_bracket(
         editor, &bracket_at, &bracket_match);
+    /* Up/Down follow the displayed rows, so they need the wrap width. */
+    editor->wrap_columns = columns > 0 ? (size_t)columns : 0U;
     if (!editor->viewport_detached) {
         tedit_editor_ui_keep_cursor_visible(editor, rows, columns);
     } else {

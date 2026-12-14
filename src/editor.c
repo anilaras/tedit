@@ -1007,6 +1007,47 @@ static size_t tedit_editor_move_visible_line(const TeditEditor *editor,
     return line;
 }
 
+/*
+ * With wrapping on, Up/Down move by displayed rows and PageUp/PageDown by one
+ * screen of rows.  The preferred column is the column within the row, and the
+ * target stays on its row: a cursor at the first grapheme of the next row
+ * would be drawn there instead.
+ */
+static size_t tedit_editor_move_wrapped_rows(TeditEditor *editor, size_t line,
+                                              size_t count, bool backwards) {
+    size_t columns = editor->wrap_columns, row, row_count, row_start, row_visual, target;
+    row = tedit_editor_wrap_row_of(editor, line, editor->cursor, columns);
+    row_count = tedit_editor_wrap_rows(editor, line, columns);
+    if (editor->preferred_column == SIZE_MAX) {
+        tedit_editor_wrap_row_start(editor, line, columns, row, &row_start, &row_visual);
+        editor->preferred_column =
+            tedit_editor_line_visual_column(editor, line, editor->cursor) - row_visual;
+    }
+    while (count > 0U) {
+        if (backwards && row > 0U) {
+            row--;
+        } else if (!backwards && row + 1U < row_count) {
+            row++;
+        } else {
+            size_t next = backwards ? tedit_editor_previous_visible_line(editor, line) :
+                          tedit_editor_next_visible_line(editor, line);
+            if (next == line) break;
+            line = next;
+            row_count = tedit_editor_wrap_rows(editor, line, columns);
+            row = backwards ? row_count - 1U : 0U;
+        }
+        count--;
+    }
+    tedit_editor_wrap_row_start(editor, line, columns, row, &row_start, &row_visual);
+    target = tedit_editor_offset_for_column(editor, line, row_visual + editor->preferred_column);
+    if (row + 1U < row_count) {
+        size_t next_start;
+        tedit_editor_wrap_row_start(editor, line, columns, row + 1U, &next_start, NULL);
+        if (target >= next_start) target = tedit_editor_previous_grapheme(editor, next_start);
+    }
+    return target < row_start ? row_start : target;
+}
+
 void tedit_editor_move(TeditEditor *editor, TeditEditorMove movement, bool extend_selection) {
     size_t target = editor != NULL ? editor->cursor : 0U, line, lines, column;
     bool vertical;
@@ -1067,6 +1108,12 @@ void tedit_editor_move(TeditEditor *editor, TeditEditorMove movement, bool exten
         line = tedit_editor_current_line(editor);
         lines = movement == TEDIT_EDITOR_MOVE_PAGE_UP || movement == TEDIT_EDITOR_MOVE_PAGE_DOWN ?
                 (editor->page_rows > 0U ? editor->page_rows : 1U) : 1U;
+        if (editor->wrap_text && editor->wrap_columns > 0U) {
+            target = tedit_editor_move_wrapped_rows(
+                editor, line, lines,
+                movement == TEDIT_EDITOR_MOVE_UP || movement == TEDIT_EDITOR_MOVE_PAGE_UP);
+            break;
+        }
         if (editor->preferred_column == SIZE_MAX) {
             editor->preferred_column =
                 tedit_editor_line_visual_column(editor, line,

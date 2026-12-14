@@ -8,7 +8,7 @@
 - `+`: choose a new Serial, Text, or HEX tab
 - `F7`: rename active tab
 - `F8` / `F9`: previous / next tab
-- Wheel over the tab bar: previous / next tab
+- Wheel over the tab bar: previous / next tab (not while a dialog is open)
 - `Ctrl+W`: close active tab
 - `Ctrl+Q`: quit
 - `Ctrl+R`: force complete redraw
@@ -51,11 +51,13 @@ clickable `Cancel` button.
 
 ## Text editor
 
-- Arrows: move by grapheme or visual line
+- Left/Right: move by grapheme
+- Up/Down: move by displayed row when text wrap is on (by line when it is off),
+  keeping the column
 - `Ctrl+Left` / `Ctrl+Right`: move by word
 - `Home` / `End`: line start/end
 - `Ctrl+Home` / `Ctrl+End`: document start/end
-- `PageUp` / `PageDown`: page movement
+- `PageUp` / `PageDown`: move one screen of displayed rows
 - Add `Shift` to movement: extend selection
 - Drag: select; double-click: word; triple-click: line
 - `Ctrl+A/X/C/V`: select all, cut, copy, paste
@@ -72,6 +74,9 @@ clickable `Cancel` button.
 - `F6`: lint; `Shift+F6` / `Alt+F6`: next/previous diagnostic
 - `F10`: editor settings, syntax choice, and syntax extension loaders
 - `Ctrl+P`: command palette
+- `F1`: editor help; `F7`: rename tab; `F8` / `F9`: previous / next tab
+- `Ctrl+N` / `Ctrl+T` / `Ctrl+W`: new text tab, new serial tab, close tab
+- `Ctrl+Q`: quit; `Ctrl+R`: force complete redraw
 
 The mouse wheel scrolls the document viewport independently from the editing
 cursor, so text away from the cursor can be inspected without moving it.

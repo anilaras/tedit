@@ -333,8 +333,45 @@ static bool test_editor_search_prompt(void) {
     return ok;
 }
 
+/* With wrapping on, vertical movement follows displayed rows. */
+static bool test_editor_wrapped_movement(void) {
+    TeditEditor editor;
+    bool ok;
+    tedit_editor_init(&editor, TEDIT_EDITOR_TEXT);
+    ok = tedit_editor_new_text(&editor, EDITOR_TEXT("0123456789abcdefghij\nxy"), false);
+    editor.wrap_text = true; editor.wrap_columns = 10U; editor.page_rows = 2U;
+    editor.cursor = editor.anchor = 3U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_DOWN, false);
+    ok = ok && editor.cursor == 13U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_DOWN, false);
+    ok = ok && editor.cursor == 23U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_UP, false);
+    ok = ok && editor.cursor == 13U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_UP, false);
+    ok = ok && editor.cursor == 3U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_PAGE_DOWN, false);
+    ok = ok && editor.cursor == 23U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_PAGE_UP, false);
+    ok = ok && editor.cursor == 3U;
+    /* The target stays on its row: the wide character starts row 1, so a
+     * column past the end of row 0 lands on its last character. */
+    ok = ok && tedit_editor_new_text(&editor, EDITOR_TEXT("abcd\xe4\xbd\xa0" "ef\nwxyz"), false);
+    editor.wrap_columns = 5U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_UP, false);
+    ok = ok && editor.cursor == 9U;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_UP, false);
+    ok = ok && editor.cursor == 3U;
+    /* Without a known view width movement stays logical. */
+    editor.wrap_columns = 0U; editor.preferred_column = SIZE_MAX;
+    tedit_editor_move(&editor, TEDIT_EDITOR_MOVE_DOWN, false);
+    ok = ok && editor.cursor == 13U;
+    tedit_editor_destroy(&editor);
+    return ok;
+}
+
 bool test_editor(void) {
     return test_text_editor() && test_hex_editor() && test_editor_undo_cursor() &&
            test_editor_find_regressions() && test_editor_typing_regressions() &&
-           test_editor_paste_line_endings() && test_editor_search_prompt();
+           test_editor_paste_line_endings() && test_editor_search_prompt() &&
+           test_editor_wrapped_movement();
 }

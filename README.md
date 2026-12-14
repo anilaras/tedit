@@ -185,8 +185,9 @@ limited to the current process. If the shared object is rebuilt, replaced, or
 moved, TEDIT does not run it silently; select the file again and approve its
 new identity.
 
-Options `--file`, `--text`, `--device`, `--syntax-definition`, and
-`--syntax-plugin` are repeatable. `--encoding NAME` supplies the encoding for
+Options `--file`, `--text`, `--device` (`-d`), `--syntax-definition`, and
+`--syntax-plugin` are repeatable. `-b`/`--baud` sets the serial baud rate,
+`-h`/`--help` prints usage, and `--version` prints the version. `--encoding NAME` supplies the encoding for
 ambiguous text. `--cursor block|underline` selects the input cursor style.
 OSC52 publication is disabled by default and can be explicitly enabled with
 `--osc52 on`.
@@ -250,6 +251,13 @@ Text and HEX editor controls:
 | `Shift+F6` / `Alt+F6` | Next / previous diagnostic |
 | `Insert` | Insert/overwrite |
 | `Tab` / `Shift+Tab` | Indent/unindent, or switch HEX/ASCII column |
+| Arrows / `PageUp` / `PageDown` | Move; Up/Down and pages follow displayed rows when wrap is on |
+| `Ctrl+P` | Command palette |
+| `F1` | Editor help |
+| `F7` / `F8` / `F9` | Rename tab / previous tab / next tab |
+| `Ctrl+N` / `Ctrl+T` / `Ctrl+W` | New text tab / new serial tab / close tab |
+| `Ctrl+Q` | Quit (prompts for each dirty tab) |
+| `Ctrl+R` | Force a complete redraw |
 
 See [editor behavior](docs/editor.md), [syntax and plugins](docs/syntax.md),
 [controls](docs/controls.md), [architecture](docs/architecture.md), and

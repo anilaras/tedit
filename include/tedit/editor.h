@@ -70,6 +70,8 @@ typedef struct TeditEditor {
     size_t scroll_column;
     size_t scroll_wrap_row;
     size_t page_rows;
+    /* Text columns of the wrapped view, set when it is drawn; 0 = unknown. */
+    size_t wrap_columns;
     unsigned tab_width;
     bool selection_active;
     bool selection_metric_valid;
