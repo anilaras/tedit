@@ -158,6 +158,29 @@ static bool test_mouse_bounds(void) {
            !event.mouse_pressed && event.mouse_x == 9999 && event.mouse_y == 9999;
 }
 
+/*
+ * Any-motion tracking (mode 1003) reports movement with no button held as button
+ * code 3 plus the motion bit, with an 'M' suffix.  Windows pseudoconsoles enable
+ * that mode for every mouse-input client and pass the reports through in VT input
+ * mode.  Hover must not reach the UI as a pressed drag, which used to activate
+ * menu and settings items under the pointer.
+ */
+static bool test_mouse_hover(void) {
+    static TeditInputDecoder decoder;
+    TeditInputEvent event;
+    tedit_input_init(&decoder);
+    feed_text(&decoder, "\033[<35;10;5M\033[<39;11;5M\033[<51;12;5M");
+    if (tedit_input_next(&decoder, &event)) return false;
+    /* A drag with a held button still arrives as pressed motion. */
+    feed_text(&decoder, "\033[<0;12;6M\033[<32;13;6M\033[<0;13;6m");
+    if (!tedit_input_next(&decoder, &event) || event.type != TEDIT_INPUT_MOUSE || !event.mouse_pressed ||
+        event.mouse_motion || event.mouse_button != 0) return false;
+    if (!tedit_input_next(&decoder, &event) || event.type != TEDIT_INPUT_MOUSE || !event.mouse_pressed ||
+        !event.mouse_motion || event.mouse_x != 12 || event.mouse_y != 5) return false;
+    return tedit_input_next(&decoder, &event) && event.type == TEDIT_INPUT_MOUSE && !event.mouse_pressed &&
+           !tedit_input_next(&decoder, &event);
+}
+
 /* A pending Esc expires by age, independent of whether other descriptors are busy. */
 static bool test_escape_expiry(void) {
     static TeditInputDecoder decoder;
@@ -223,5 +246,5 @@ bool test_input_decoder(void) {
     memset(long_input, 'x', sizeof(long_input)); tedit_input_feed(&decoder, (const uint8_t *)"\033[", 2U); tedit_input_feed(&decoder, long_input, sizeof(long_input)); tedit_input_timeout(&decoder);
     while (tedit_input_next(&decoder, &event)) { }
     return test_paste_boundaries() && test_queue_capacity() && test_unknown_sequences() &&
-           test_mouse_bounds() && test_escape_expiry();
+           test_mouse_bounds() && test_mouse_hover() && test_escape_expiry();
 }

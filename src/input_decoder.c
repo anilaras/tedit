@@ -147,6 +147,13 @@ static void tedit_input_mouse(TeditInputDecoder *decoder) {
         tedit_input_key(decoder, TEDIT_KEY_UNKNOWN, 0U, 0);
         return;
     }
+    /*
+     * Motion with button code 3 means no button is held (any-motion tracking,
+     * which Windows pseudoconsoles enable for every mouse-input client).  TEDIT
+     * only uses button-held drags, so hover is dropped rather than reported as
+     * a pressed drag.
+     */
+    if ((button & 32U) != 0U && (button & 64U) == 0U && (button & 3U) == 3U) return;
     memset(&event, 0, sizeof(event));
     event.type = TEDIT_INPUT_MOUSE; event.mouse_x = (int)(x - 1U); event.mouse_y = (int)(y - 1U);
     event.mouse_pressed = suffix == 'M'; event.mouse_button = (int)(button & 3U);
